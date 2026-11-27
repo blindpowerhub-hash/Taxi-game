@@ -27,7 +27,7 @@ import "com.androlua.LuaDialog"
 activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
 -- ========================================================
--- TAXI GAME PRO - ONLINE MULTIPLAYER & BTP VOICE ROOM
+-- TAXI GAME - ONLINE MULTIPLAYER RACING & BTP VOICE ROOM
 -- Developed by Ibrahim Ansari (Blind Tech Power Hub)
 -- ========================================================
 
@@ -35,6 +35,7 @@ local FIREBASE_URL = "https://ibrahim-6e4a3-default-rtdb.firebaseio.com/"
 local DEFAULT_VERSION = "1.0"
 local VERSION_URL = "https://raw.githubusercontent.com/blindpowerhub-hash/Taxi-game/main/virgin.txt"
 local UPDATE_CODE_URL = "https://raw.githubusercontent.com/blindpowerhub-hash/Taxi-game/main/main.lua"
+local UPDATE_NOTE_URL = "https://raw.githubusercontent.com/blindpowerhub-hash/Taxi-game/main/note.txt"
 
 local prefs = activity.getSharedPreferences("TaxiGameData", Context.MODE_PRIVATE)
 local editor = prefs.edit()
@@ -49,9 +50,10 @@ local TX = {
   binaryUpdateCounter = 0,
   isForeground = true,
   current_user = tostring(prefs.getString("username", "")),
-  user_bio = tostring(prefs.getString("bio", "Pro Taxi Driver")),
+  user_bio = tostring(prefs.getString("bio", "Taxi Driver")),
   user_coins = prefs.getInt("coins", 150),
-  total_score = prefs.getInt("total_score", 0),
+  games_won = prefs.getInt("games_won", 0),
+  games_lost = prefs.getInt("games_lost", 0),
   games_played = prefs.getInt("games_played", 0),
   car_broken = prefs.getBoolean("car_broken", false),
   tts_rate = prefs.getFloat("tts_rate", 1.0),
@@ -116,7 +118,7 @@ local SND = {
 local FN = {}
 
 -- ========================================================
--- VERSION, PATH RESOLUTION & AUTO-UPDATE SYSTEM
+-- VERSION, PATH RESOLUTION & AUTO-UPDATE (WITH NOTE.TXT)
 -- ========================================================
 
 function FN.getCurrentAppVersion()
@@ -241,7 +243,8 @@ function FN.saveLocal()
   editor.putString("username", TX.current_user)
   editor.putString("bio", TX.user_bio)
   editor.putInt("coins", TX.user_coins)
-  editor.putInt("total_score", TX.total_score)
+  editor.putInt("games_won", TX.games_won)
+  editor.putInt("games_lost", TX.games_lost)
   editor.putInt("games_played", TX.games_played)
   editor.putBoolean("car_broken", TX.car_broken)
   editor.putFloat("tts_rate", TX.tts_rate)
@@ -280,7 +283,7 @@ function FN.initTtsEngine(enginePkg, onReadySpeak)
         if onReadySpeak then
           FN.speak(onReadySpeak)
         elseif TX.current_user == "" then
-          FN.speak("Welcome to Taxi Game Pro. Please enter your username.")
+          FN.speak("Welcome to Taxi Game. Please enter your username.")
         else
           FN.speak("Welcome back " .. FN.getDisplayName(TX.current_user))
         end
@@ -402,7 +405,7 @@ function FN.vibrate(ms)
 end
 
 -- ========================================================
--- AUTO-UPDATE ENGINE (GITHUB BINARY-SAFE UPDATER)
+-- AUTO-UPDATE ENGINE (GITHUB + NOTE.TXT WHAT'S NEW POPUP)
 -- ========================================================
 
 function FN.getByteArrLen(byteArr)
@@ -562,6 +565,64 @@ function FN.performAutoUpdate(onlineVersion)
   end, tId, dlUrl, onlineVersion)
 end
 
+function FN.showUpdatePopupWithNote(onlineVer, noteStr)
+  if TX.updateDialogShowing then return end
+  TX.updateDialogShowing = true
+  FN.playSound(SND.notification)
+  FN.vibrate(160)
+
+  local cleanNote = FN.trim(tostring(noteStr or ""))
+  local msgBody = "New Update Available!\nVersion: " .. onlineVer .. "\nCurrent Version: " .. TX.CURRENT_VERSION
+  if cleanNote ~= "" and cleanNote ~= "404: Not Found" then
+    msgBody = msgBody .. "\n\nWhat's New:\n" .. cleanNote
+  end
+  msgBody = msgBody .. "\n\nWould you like to update now?"
+
+  local bld = AlertDialog.Builder(activity)
+    .setTitle("New Update Available " .. onlineVer)
+    .setMessage(msgBody)
+    .setCancelable(false)
+    .setPositiveButton("Update Now", DialogInterface.OnClickListener{
+      onClick = function()
+        TX.updateDialogShowing = false
+        Toast.makeText(activity, "Downloading update...", Toast.LENGTH_SHORT).show()
+        FN.performAutoUpdate(onlineVer)
+      end
+    })
+    .setNegativeButton("Later", DialogInterface.OnClickListener{
+      onClick = function()
+        TX.updateDialogShowing = false
+        TX.updateDismissedThisSession = true
+      end
+    })
+
+  if cleanNote ~= "" and cleanNote ~= "404: Not Found" then
+    bld.setNeutralButton("What's New", DialogInterface.OnClickListener{
+      onClick = function()
+        TX.updateDialogShowing = false
+        AlertDialog.Builder(activity)
+          .setTitle("What's New in Version " .. onlineVer)
+          .setMessage(cleanNote)
+          .setCancelable(false)
+          .setPositiveButton("Update Now", DialogInterface.OnClickListener{
+            onClick = function()
+              Toast.makeText(activity, "Downloading update...", Toast.LENGTH_SHORT).show()
+              FN.performAutoUpdate(onlineVer)
+            end
+          })
+          .setNegativeButton("Later", DialogInterface.OnClickListener{
+            onClick = function()
+              TX.updateDismissedThisSession = true
+            end
+          })
+          .show()
+      end
+    })
+  end
+
+  bld.show()
+end
+
 function FN.checkUpdate(manualCheck)
   if TX.updateInProgress or TX.updateDialogShowing then
     if manualCheck then FN.speak("Update check already in progress.") end
@@ -588,27 +649,10 @@ function FN.checkUpdate(manualCheck)
       local onlineVer = FN.trim(response)
       local installedVer = tostring(update_prefs.getString("installed_app_version", ""))
       if onlineVer ~= "" and onlineVer ~= TX.CURRENT_VERSION and onlineVer ~= installedVer then
-        TX.updateDialogShowing = true
-        FN.playSound(SND.notification)
-        FN.vibrate(150)
-        AlertDialog.Builder(activity)
-          .setTitle("Update Available")
-          .setMessage("A new version " .. onlineVer .. " is available.\nCurrent version: " .. TX.CURRENT_VERSION .. "\n\nWould you like to update now?")
-          .setCancelable(false)
-          .setPositiveButton("Update Now", DialogInterface.OnClickListener{
-            onClick = function()
-              TX.updateDialogShowing = false
-              Toast.makeText(activity, "Downloading update...", Toast.LENGTH_SHORT).show()
-              FN.performAutoUpdate(onlineVer)
-            end
-          })
-          .setNegativeButton("Later", DialogInterface.OnClickListener{
-            onClick = function()
-              TX.updateDialogShowing = false
-              TX.updateDismissedThisSession = true
-            end
-          })
-          .show()
+        Http.get(UPDATE_NOTE_URL .. "?t=" .. ts, nil, "utf-8", nil, function(nCode, nResp)
+          local noteTxt = (nCode == 200 and nResp) and FN.trim(tostring(nResp)) or ""
+          FN.showUpdatePopupWithNote(onlineVer, noteTxt)
+        end)
       else
         if onlineVer ~= "" then
           TX.CURRENT_VERSION = onlineVer
@@ -993,8 +1037,38 @@ function FN.buildWhatsAppVoiceBubble(parentLayout, msgId, b64Data, durSec)
 end
 
 -- ========================================================
--- NOTIFICATIONS SYSTEM (UNIFIED SINGLE NOTIFICATIONS VIEW)
+-- NOTIFICATIONS SYSTEM (FIXED PARSING FOR ALL FORMATS)
 -- ========================================================
+
+function FN.parseNotificationsList(rawJson)
+  local list = {}
+  if not rawJson or rawJson == "null" or rawJson == "{}" then return list end
+  local ok, data = pcall(cjson.decode, rawJson)
+  if not ok or type(data) ~= "table" then return list end
+
+  for k, v in pairs(data) do
+    if type(v) == "table" then
+      local mTxt = tostring(v.message or v.text or v.msg or "")
+      if FN.trim(mTxt) ~= "" then
+        table.insert(list, {
+          id = tostring(k),
+          msg = mTxt,
+          time = tostring(v.time or ""),
+          sender = tostring(v.sender or "Admin")
+        })
+      end
+    elseif type(v) == "string" and FN.trim(v) ~= "" then
+      table.insert(list, {
+        id = tostring(k),
+        msg = v,
+        time = "",
+        sender = "Admin"
+      })
+    end
+  end
+  table.sort(list, function(a, b) return a.id > b.id end)
+  return list
+end
 
 function FN.syncRolesAndNotifications()
   if not TX.isForeground or not FN.isNetworkAvailable() then return end
@@ -1008,13 +1082,8 @@ function FN.syncRolesAndNotifications()
 
   FN.httpGet("system/notifications.json", function(okN, resN)
     if not okN or not TX.notif_btn then return end
-    local count = 0
-    if resN and resN ~= "null" then
-      local ok, data = pcall(cjson.decode, resN)
-      if ok and type(data) == "table" then
-        count = FN.tableSize(data)
-      end
-    end
+    local items = FN.parseNotificationsList(resN)
+    local count = #items
     if count > 0 then
       FN.setButtonLabel(TX.notif_btn, "Notifications " .. tostring(count))
     else
@@ -1041,19 +1110,7 @@ function FN.showNotificationsDialog()
 
   FN.httpGet("system/notifications.json", function(ok, res)
     listBox.removeAllViews()
-    local items = {}
-    if ok and res and res ~= "null" then
-      local decOk, data = pcall(cjson.decode, res)
-      if decOk and type(data) == "table" then
-        for k, v in pairs(data) do
-          if type(v) == "table" and v.message then
-            table.insert(items, { id = k, msg = tostring(v.message), time = tostring(v.time or ""), sender = tostring(v.sender or "Admin") })
-          end
-        end
-      end
-    end
-
-    table.sort(items, function(a, b) return tostring(a.id) > tostring(b.id) end)
+    local items = ok and FN.parseNotificationsList(res) or {}
 
     if #items == 0 then
       listBox.addView(FN.makeText("No notifications right now.", 15))
@@ -1543,12 +1600,12 @@ function FN.openBtpVoiceRoomDialog()
 end
 
 -- ========================================================
--- ONLINE MULTIPLAYER (SELECT TARGET POINTS, AVAILABLE ROOMS, CONFIRM START & DOOR GATE)
+-- ONLINE MULTIPLAYER (AVAILABLE ROOMS WITH TIME & COUNT, 20s AUTO-EXPIRE, HOUSE A/B, KICK 10 COINS)
 -- ========================================================
 
 function FN.showOnlineMultiplayerDialog()
   if TX.car_broken then
-    FN.speak("Your car is broken. Please repair it in Offline Mode or Settings first.")
+    FN.speak("Your car is broken. Please repair it in Settings first.")
     Toast.makeText(activity, "Car is broken! Repair first.", Toast.LENGTH_SHORT).show()
     return
   end
@@ -1585,13 +1642,12 @@ function FN.showOnlineMultiplayerDialog()
     end
   })
 
-  -- Create Room Dialog (Custom Room Name + Select Target Points Option)
   createBtn.setOnClickListener(function()
     local cBox = FN.makeLayout(true, 14)
 
-    cBox.addView(FN.makeText("Room Name:", 14, 0xFF0D47A1))
+    cBox.addView(FN.makeText("Room Title:", 14, 0xFF0D47A1))
     local rNameInp = EditText(activity)
-    rNameInp.setHint("Enter Room Name")
+    rNameInp.setHint("Enter Room Title")
     rNameInp.setText(TX.current_user .. " Room")
     cBox.addView(rNameInp)
 
@@ -1605,8 +1661,8 @@ function FN.showOnlineMultiplayerDialog()
     local pointValues = {100, 200, 300, 500, 1000}
     local selectedPointIdx = 1
 
-    cBox.addView(FN.makeText("Match Target Points:", 14, 0xFF0D47A1))
-    local selectPointsBtn = FN.makeButton("Select Points: " .. pointOptions[selectedPointIdx], 0xFFE3F2FD, 0xFF0D47A1)
+    cBox.addView(FN.makeText("Select Target Points:", 14, 0xFF0D47A1))
+    local selectPointsBtn = FN.makeButton("Target: " .. pointOptions[selectedPointIdx], 0xFFE3F2FD, 0xFF0D47A1)
     cBox.addView(selectPointsBtn, LinearLayout.LayoutParams(-1, -2))
 
     selectPointsBtn.setOnClickListener(function()
@@ -1615,7 +1671,7 @@ function FN.showOnlineMultiplayerDialog()
         .setItems(pointOptions, DialogInterface.OnClickListener{
           onClick = function(_, idx)
             selectedPointIdx = idx + 1
-            FN.setButtonLabel(selectPointsBtn, "Select Points: " .. pointOptions[selectedPointIdx])
+            FN.setButtonLabel(selectPointsBtn, "Target: " .. pointOptions[selectedPointIdx])
             FN.speak("Selected " .. pointOptions[selectedPointIdx])
           end
         })
@@ -1630,13 +1686,16 @@ function FN.showOnlineMultiplayerDialog()
           local rName = FN.cleanLabel(rNameInp.getText())
           if rName == "" then rName = TX.current_user .. " Room" end
           local targetScore = pointValues[selectedPointIdx] or 100
+          local nowMs = System.currentTimeMillis()
+          local createdClock = os.date("%I:%M %p")
 
-          local roomId = "room_" .. tostring(System.currentTimeMillis())
+          local roomId = "room_" .. tostring(nowMs)
           local playersTbl = {}
           playersTbl[FN.encodeKey(TX.current_user)] = {
             name = TX.current_user,
             house = "House A",
             door_step = "pending",
+            health = 100,
             score = 0,
             animals_hit = 0,
             finished = false
@@ -1648,7 +1707,9 @@ function FN.showOnlineMultiplayerDialog()
             creator = TX.current_user,
             target_score = targetScore,
             status = "waiting",
-            created_ms = System.currentTimeMillis(),
+            created_time = createdClock,
+            created_ms = nowMs,
+            last_activity_ms = nowMs,
             players = playersTbl
           }
 
@@ -1657,7 +1718,7 @@ function FN.showOnlineMultiplayerDialog()
               isBrowserOpen = false
               lobbyDlg.dismiss()
               FN.playSound(SND.notification)
-              FN.speak("Room " .. rName .. " created for " .. tostring(targetScore) .. " points.")
+              FN.speak("Room " .. rName .. " created.")
               FN.openMultiplayerWaitingAndGameDialog(roomId, true)
             else
               FN.speak("Failed to create room. Check internet connection.")
@@ -1669,7 +1730,6 @@ function FN.showOnlineMultiplayerDialog()
       .show()
   end)
 
-  -- Poll Available Rooms (1, 2, 3...)
   local function refreshAvailableRooms()
     if not isBrowserOpen or not TX.isForeground then return end
     FN.httpGet("taxi_mp_rooms.json", function(ok, res)
@@ -1683,10 +1743,12 @@ function FN.showOnlineMultiplayerDialog()
         if decOk and type(data) == "table" then
           for rid, r in pairs(data) do
             if type(r) == "table" then
-              local age = nowMs - (tonumber(r.created_ms) or 0)
-              if age > 3600000 then
+              local lastAct = tonumber(r.last_activity_ms or r.created_ms) or 0
+              local st = tostring(r.status or "waiting")
+              -- Auto expire after 20 seconds of inactivity in waiting state
+              if st == "waiting" and lastAct > 0 and (nowMs - lastAct) > 20000 then
                 FN.httpDelete("taxi_mp_rooms/" .. tostring(rid) .. ".json", nil)
-              elseif tostring(r.status or "") == "waiting" then
+              elseif st == "waiting" then
                 r.id = rid
                 table.insert(availList, r)
               end
@@ -1707,35 +1769,40 @@ function FN.showOnlineMultiplayerDialog()
           card.setFocusable(true)
           card.setClickable(true)
 
-          local pCount = type(rm.players) == "table" and FN.tableSize(rm.players) or 1
-          local titleStr = "Room " .. tostring(idx) .. ": " .. FN.cleanLabel(rm.room_name or "Taxi Room")
-          local subStr = "Host: " .. FN.getDisplayName(rm.creator) .. " Target: " .. tostring(rm.target_score or 100) .. " Points Players: " .. tostring(pCount)
+          local pCount = type(rm.players) == "table" and FN.tableSize(rm.players) or 0
+          local joinWord = (pCount == 1) and "1 joined" or (tostring(pCount) .. " joined")
+          local cTime = tostring(rm.created_time or "Just now")
+          local titleStr = FN.cleanLabel(rm.room_name or ("Room " .. tostring(idx)))
+          local subStr = "Active Created at " .. cTime .. " " .. joinWord .. " Target: " .. tostring(rm.target_score or 100) .. " Points"
 
-          card.addView(FN.makeText(titleStr, 16, 0xFF0D47A1))
-          card.addView(FN.makeText(subStr, 13, 0xFF333333))
+          card.addView(FN.makeText(titleStr, 17, 0xFF0D47A1))
+          card.addView(FN.makeText(subStr, 13, 0xFF1B5E20))
 
-          local joinBtn = FN.makeButton("Enter Room " .. tostring(idx), 0xFF1565C0, 0xFFFFFFFF)
+          local joinBtn = FN.makeButton("Enter " .. titleStr, 0xFF1565C0, 0xFFFFFFFF)
           card.addView(joinBtn, LinearLayout.LayoutParams(-1, -2))
 
           local function enterThisRoom()
             local isCreator = (FN.trim(tostring(rm.creator)):lower() == FN.trim(TX.current_user):lower())
-            local assignedHouse = isCreator and "House A" or "House B"
+            local assignedHouse = isCreator and "House A" or "Waiting"
+            local nowEnterMs = System.currentTimeMillis()
             local pData = {
               name = TX.current_user,
               house = assignedHouse,
               door_step = "pending",
+              health = 100,
               score = 0,
               animals_hit = 0,
               finished = false
             }
+            FN.httpPutOrPost("taxi_mp_rooms/" .. rm.id .. "/last_activity_ms.json", "PUT", nowEnterMs, nil)
             FN.httpPutOrPost("taxi_mp_rooms/" .. rm.id .. "/players/" .. FN.encodeKey(TX.current_user) .. ".json", "PUT", pData, function(jOk)
               if jOk then
                 local joinEvent = {
                   sender = "System",
                   text = FN.cleanLabel(TX.current_user) .. " entered this room",
-                  ts = System.currentTimeMillis()
+                  ts = nowEnterMs
                 }
-                FN.httpPutOrPost("taxi_mp_rooms/" .. rm.id .. "/chat/" .. tostring(System.currentTimeMillis()) .. ".json", "PUT", joinEvent, nil)
+                FN.httpPutOrPost("taxi_mp_rooms/" .. rm.id .. "/chat/" .. tostring(nowEnterMs) .. ".json", "PUT", joinEvent, nil)
                 isBrowserOpen = false
                 lobbyDlg.dismiss()
                 FN.openMultiplayerWaitingAndGameDialog(rm.id, isCreator)
@@ -1751,46 +1818,47 @@ function FN.showOnlineMultiplayerDialog()
     end)
 
     browserRunnable = Runnable{ run = refreshAvailableRooms }
-    browserHandler.postDelayed(browserRunnable, 3000)
+    browserHandler.postDelayed(browserRunnable, 2500)
   end
 
-  FN.speak("Online Multiplayer. Tap Create Room or choose an available room.")
+  FN.speak("Online Multiplayer. Tap Create Room or enter an available room.")
   refreshAvailableRooms()
 end
 
 -- ========================================================
--- MULTIPLAYER WAITING LOBBY, HOUSE A/B, DOOR OPEN/CLOSE GATE & LIVE RACE
+-- MULTIPLAYER ROOM LOBBY (HOUSE A/B, WAITING LIST, KICK 10 COINS, DOOR GATE & RACING)
 -- ========================================================
 
 function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
   local root = FN.makeLayout(true, 12)
 
-  local roomTitleTv = FN.makeText("Multiplayer Room Lobby", 18, 0xFF0D47A1)
+  local roomTitleTv = FN.makeText("Multiplayer Room", 19, 0xFF0D47A1)
   root.addView(roomTitleTv)
 
-  local subInfoTv = FN.makeText("Waiting for players...", 14, 0xFF2E7D32)
-  root.addView(subInfoTv)
+  local statusSummaryTv = FN.makeText("House A: 1 | House B: 0 | Waiting List: 0", 14, 0xFF1B5E20)
+  statusSummaryTv.setPadding(0, 4, 0, 8)
+  root.addView(statusSummaryTv)
 
-  -- Waiting List / Players & House A / House B Assignment
-  local playersHeader = FN.makeText("Waiting List Tap a player to assign House A or House B:", 13, 0xFF333333)
-  playersHeader.setPadding(0, 8, 0, 4)
-  root.addView(playersHeader)
+  -- House A, House B & Waiting List Container
+  local teamsBox = FN.makeLayout(true, 6)
+  teamsBox.setBackgroundColor(0xFFF5F5F5)
+  root.addView(teamsBox, LinearLayout.LayoutParams(-1, -2))
 
-  local playersBox = FN.makeLayout(true, 6)
-  playersBox.setBackgroundColor(0xFFF5F5F5)
-  root.addView(playersBox, LinearLayout.LayoutParams(-1, -2))
-
-  -- Start Game Button (Strictly Creator Only in Waiting Lobby)
+  -- Creator Controls Row (Start Game + Delete Room)
+  local creatorCtrlRow = FN.makeLayout(false, 4)
+  creatorCtrlRow.setVisibility(isCreator and View.VISIBLE or View.GONE)
   local startRaceBtn = FN.makeButton("Start Game", 0xFF2E7D32, 0xFFFFFFFF)
-  startRaceBtn.setVisibility(isCreator and View.VISIBLE or View.GONE)
-  root.addView(startRaceBtn, LinearLayout.LayoutParams(-1, -2))
+  local deleteRoomBtn = FN.makeButton("Delete Room", 0xFFD32F2F, 0xFFFFFFFF)
+  creatorCtrlRow.addView(startRaceBtn, LinearLayout.LayoutParams(0, -2, 1))
+  creatorCtrlRow.addView(deleteRoomBtn, LinearLayout.LayoutParams(0, -2, 1))
+  root.addView(creatorCtrlRow)
 
-  -- Individual Door Open & Door Close Gate Panel (Shown when status == "door_check")
+  -- Individual Door Open & Door Close Gate Panel
   local doorGatePanel = FN.makeLayout(true, 10)
   doorGatePanel.setBackgroundColor(0xFFFFF3E0)
   doorGatePanel.setVisibility(View.GONE)
 
-  local doorGateStatusTv = FN.makeText("Game Started! Open your taxi door, then close your taxi door.", 15, 0xFFE65100)
+  local doorGateStatusTv = FN.makeText("First open your taxi door, then close your taxi door.", 15, 0xFFE65100)
   doorGatePanel.addView(doorGateStatusTv)
 
   local mpOpenDoorBtn = FN.makeButton("Open Door", 0xFF1565C0, 0xFFFFFFFF)
@@ -1801,38 +1869,38 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
   doorGatePanel.addView(mpCloseDoorBtn, LinearLayout.LayoutParams(-1, -2))
   root.addView(doorGatePanel)
 
-  -- Live Racing Controls (Shown ONLY after ALL players close their doors)
+  -- Live Racing Panel (Health, Score, Horn, Brake, Accelerate)
   local racePanel = FN.makeLayout(true, 8)
   racePanel.setBackgroundColor(0xFFE8F5E9)
   racePanel.setVisibility(View.GONE)
 
-  local raceProgressTv = FN.makeText("Race Starting...", 15, 0xFF1B5E20)
-  racePanel.addView(raceProgressTv)
+  local raceHealthTv = FN.makeText("Health: 100% | Score: 0", 15, 0xFF1B5E20)
+  racePanel.addView(raceHealthTv)
 
-  local raceSpeedTv = FN.makeText("Live Speed: 50 km/h", 14, 0xFFD84315)
+  local raceSpeedTv = FN.makeText("Speed: 50 km/h", 14, 0xFFD84315)
   racePanel.addView(raceSpeedTv)
 
   local raceBtnRow = FN.makeLayout(false, 4)
   local mpHornBtn = FN.makeButton("Horn", 0xFF1565C0, 0xFFFFFFFF)
   local mpBrakeBtn = FN.makeButton("Brake", 0xFFD32F2F, 0xFFFFFFFF)
-  local mpBoostBtn = FN.makeButton("Speed Boost", 0xFF2E7D32, 0xFFFFFFFF)
+  local mpAccelBtn = FN.makeButton("Accelerate", 0xFF2E7D32, 0xFFFFFFFF)
   raceBtnRow.addView(mpHornBtn, LinearLayout.LayoutParams(0, -2, 1))
   raceBtnRow.addView(mpBrakeBtn, LinearLayout.LayoutParams(0, -2, 1))
-  raceBtnRow.addView(mpBoostBtn, LinearLayout.LayoutParams(0, -2, 1))
+  raceBtnRow.addView(mpAccelBtn, LinearLayout.LayoutParams(0, -2, 1))
   racePanel.addView(raceBtnRow)
   root.addView(racePanel)
 
-  -- Room Chat & Announcements Feed
+  -- Room Chat & Live Events Feed
   local chatScroll = ScrollView(activity)
   local chatBox = FN.makeLayout(true, 6)
   chatScroll.addView(chatBox)
-  root.addView(chatScroll, LinearLayout.LayoutParams(-1, 180))
+  root.addView(chatScroll, LinearLayout.LayoutParams(-1, 170))
 
   local msgRow = FN.makeLayout(false, 4)
   local roomMsgInp = EditText(activity)
   roomMsgInp.setHint("Send message in room...")
   roomMsgInp.setSingleLine(true)
-  local roomSendBtn = FN.makeButton("Send", 0xFF1565C0, 0xFFFFFFFF)
+  local roomSendBtn = FN.makeButton("Send Message", 0xFF1565C0, 0xFFFFFFFF)
   msgRow.addView(roomMsgInp, LinearLayout.LayoutParams(0, -2, 1))
   msgRow.addView(roomSendBtn, LinearLayout.LayoutParams(-2, -2))
   root.addView(msgRow)
@@ -1846,18 +1914,26 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
 
   local roomOpen = true
   local doorGateAnnounced = false
-  local myLocalDoorState = "pending" -- pending, opened, closed
+  local myLocalDoorState = "pending"
   local raceStarted = false
   local raceEnded = false
   local lastChatKey = ""
+  local lastHornKey = ""
   local myScore = 0
+  local myHealth = 100
   local animalsHit = 0
   local targetScore = 100
   local currentHazard = "none"
   local speedMult = 1
+  local wasKickedOut = false
+  local roomDeletedByCreator = false
 
   local pollHandler = Handler(Looper.getMainLooper())
   local pollRunnable = nil
+
+  local function touchRoomActivity()
+    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/last_activity_ms.json", "PUT", System.currentTimeMillis(), nil)
+  end
 
   local function cleanupMpRoom()
     roomOpen = false
@@ -1865,20 +1941,42 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
     FN.stopAllSounds()
     FN.unregisterSteering()
     if pollRunnable then pcall(function() pollHandler.removeCallbacks(pollRunnable) end) end
-    if isCreator and not raceEnded then
+
+    if roomDeletedByCreator then
       FN.httpDelete("taxi_mp_rooms/" .. roomId .. ".json", nil)
-    else
-      FN.httpDelete("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. ".json", nil)
+      return
+    end
+
+    if not wasKickedOut and not raceEnded then
+      local leftTs = System.currentTimeMillis()
+      FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/last_activity_ms.json", "PUT", leftTs, nil)
+      FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(leftTs) .. ".json", "PUT", {
+        sender = "System",
+        text = FN.cleanLabel(TX.current_user) .. " left this room",
+        ts = leftTs
+      }, nil)
+      -- Creator can leave and come back later (room stays active for 20s inactivity window); guests get removed
+      if not isCreator then
+        FN.httpDelete("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. ".json", nil)
+      end
     end
   end
 
   dlg.setOnDismissListener(DialogInterface.OnDismissListener{ onDismiss = cleanupMpRoom })
+
+  deleteRoomBtn.setOnClickListener(function()
+    if not isCreator then return end
+    roomDeletedByCreator = true
+    FN.speak("Room deleted.")
+    dlg.dismiss()
+  end)
 
   roomSendBtn.setOnClickListener(function()
     local txt = FN.trim(roomMsgInp.getText())
     if txt == "" then return end
     roomMsgInp.setText("")
     local ts = System.currentTimeMillis()
+    touchRoomActivity()
     FN.playSound(SND.msg_send)
     FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(ts) .. ".json", "PUT", {
       sender = TX.current_user,
@@ -1887,18 +1985,43 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
     }, nil)
   end)
 
-  -- Start Game Button with Confirmation Dialog (Creator Only)
+  -- Start Game Button (Creator Only, Kicks Out Extra Waiting List Players)
   startRaceBtn.setOnClickListener(function()
     if not isCreator then return end
     AlertDialog.Builder(activity)
       .setTitle("Confirm Start Game")
-      .setMessage("Are you sure you want to start the game now? All players will have to open and close their taxi doors before racing begins.")
-      .setPositiveButton("Yes Start Game", DialogInterface.OnClickListener{
+      .setMessage("Start race with House A and House B? Any extra players in the Waiting List will be kicked out of the room.")
+      .setPositiveButton("Start Game", DialogInterface.OnClickListener{
         onClick = function()
-          FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/status.json", "PUT", "door_check", function(ok)
-            if ok then
-              FN.speak("Game started. Everyone must open and close their door.")
+          FN.httpGet("taxi_mp_rooms/" .. roomId .. "/players.json", function(okP, resP)
+            local houseBCount = 0
+            if okP and resP and resP ~= "null" then
+              local decOk, pTbl = pcall(cjson.decode, resP)
+              if decOk and type(pTbl) == "table" then
+                for pKey, pObj in pairs(pTbl) do
+                  if type(pObj) == "table" then
+                    local h = tostring(pObj.house or "Waiting")
+                    if h == "House B" then
+                      houseBCount = houseBCount + 1
+                    elseif h ~= "House A" then
+                      -- Kick out all unassigned waiting list users
+                      FN.httpDelete("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. ".json", nil)
+                    end
+                  end
+                end
+              end
             end
+            if houseBCount == 0 then
+              FN.speak("Please assign at least one player to House B from the waiting list before starting.")
+              Toast.makeText(activity, "Assign a player to House B first!", Toast.LENGTH_SHORT).show()
+              return
+            end
+            touchRoomActivity()
+            FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/status.json", "PUT", "door_check", function(ok)
+              if ok then
+                FN.speak("Game started. Open your door and close your door.")
+              end
+            end)
           end)
         end
       })
@@ -1906,31 +2029,34 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
       .show()
   end)
 
-  -- Individual Door Open Button (Does NOT auto-close)
   mpOpenDoorBtn.setOnClickListener(function()
     if myLocalDoorState ~= "pending" then return end
     myLocalDoorState = "opened"
     mpOpenDoorBtn.setVisibility(View.GONE)
     mpCloseDoorBtn.setVisibility(View.VISIBLE)
     FN.playSound(SND.door_open)
-    doorGateStatusTv.setText("Your door is OPEN. Tap Close Door manually to get ready.")
-    FN.speak("Door opened. Now tap Close Door to get ready.")
+    doorGateStatusTv.setText("Door is OPEN. Now tap Close Door to start racing.")
+    FN.speak("Door opened. Now tap Close Door.")
     FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. "/door_step.json", "PUT", "opened", nil)
   end)
 
-  -- Individual Door Close Button
   mpCloseDoorBtn.setOnClickListener(function()
     if myLocalDoorState ~= "opened" then return end
     myLocalDoorState = "closed"
     mpCloseDoorBtn.setVisibility(View.GONE)
     FN.playSound(SND.door_close)
-    doorGateStatusTv.setText("Your door is CLOSED. Waiting for all other players to close their doors...")
-    FN.speak("Door closed. Waiting for other players to close their doors.")
+    doorGateStatusTv.setText("Door CLOSED. Waiting for opponent to close door...")
+    FN.speak("Door closed. Waiting for opponent.")
     FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. "/door_step.json", "PUT", "closed", nil)
   end)
 
   mpHornBtn.setOnClickListener(function()
     FN.playSound(SND.horn)
+    local hTs = System.currentTimeMillis()
+    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/horn_event.json", "PUT", {
+      by = TX.current_user,
+      ts = hTs
+    }, nil)
     if currentHazard == "traffic" or currentHazard:find("animal", 1, true) then
       currentHazard = "none"
       FN.speak("Animal cleared with horn.")
@@ -1939,30 +2065,44 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
 
   mpBrakeBtn.setOnClickListener(function()
     FN.playSound(SND.brake)
-    raceSpeedTv.setText("Live Speed: 30 km/h Braking")
+    raceSpeedTv.setText("Speed: 30 km/h Braking")
     if currentHazard ~= "none" then
       currentHazard = "none"
       FN.speak("Braked safely.")
     end
   end)
 
-  mpBoostBtn.setOnClickListener(function()
+  mpAccelBtn.setOnClickListener(function()
     FN.playSound(SND.engine_alt)
     speedMult = 2
-    raceSpeedTv.setText("Live Speed: 105 km/h Turbo")
-    FN.speak("Turbo boost active.")
+    raceSpeedTv.setText("Speed: 110 km/h Fast")
+    FN.speak("Accelerating fast.")
     Handler(Looper.getMainLooper()).postDelayed(Runnable{
       run = function()
         speedMult = 1
         if raceStarted and not raceEnded then
-          raceSpeedTv.setText("Live Speed: 55 km/h")
+          raceSpeedTv.setText("Speed: 55 km/h")
         end
       end
     }, 3000)
   end)
 
+  local function postCrashBroadcast(reasonText)
+    local ts = System.currentTimeMillis()
+    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(ts) .. ".json", "PUT", {
+      sender = "System",
+      text = reasonText,
+      ts = ts
+    }, nil)
+  end
+
   local function runMpDrivingStep()
     if not roomOpen or not raceStarted or raceEnded then return end
+
+    if myHealth <= 0 then
+      FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/status.json", "PUT", "finished", nil)
+      return
+    end
 
     if myScore >= targetScore then
       FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. "/finished.json", "PUT", true, nil)
@@ -1984,21 +2124,21 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
         if ev == 1 then
           FN.speak("Goat on " .. sideStr .. "! Horn or dodge!")
           FN.playSound(SND.goat, false, vL, vR)
-          currentHazard = "animal_goat"
+          currentHazard = "animal_Goat"
         elseif ev == 2 then
           FN.speak("Duck on " .. sideStr .. "! Horn or dodge!")
           FN.playSound(SND.duck, false, vL, vR)
-          currentHazard = "animal_duck"
+          currentHazard = "animal_Duck"
         elseif ev == 3 then
           FN.speak("Dog on " .. sideStr .. "! Horn or dodge!")
           FN.playSound(SND.dog, false, vL, vR)
-          currentHazard = "animal_dog"
+          currentHazard = "animal_Dog"
         elseif ev == 4 then
           FN.speak("Cow on " .. sideStr .. "! Horn or dodge!")
           FN.playSound(SND.cow, false, vL, vR)
-          currentHazard = "animal_cow"
+          currentHazard = "animal_Cow"
         elseif ev == 5 then
-          FN.speak("Car passing on " .. sideStr .. "!")
+          FN.speak("Traffic car on " .. sideStr .. "!")
           FN.playSound((side == 1) and SND.car_left or SND.car_right, false, vL, vR)
           currentHazard = "car_" .. sideStr
         else
@@ -2010,17 +2150,24 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
           Handler(Looper.getMainLooper()).postDelayed(Runnable{
             run = function()
               if roomOpen and raceStarted and not raceEnded and currentHazard == hSnap then
-                if hSnap:find("animal", 1, true) then
+                FN.playSound(SND.crash)
+                FN.vibrate(160)
+                if hSnap:find("animal_", 1, true) then
+                  local animalName = hSnap:gsub("animal_", "")
                   animalsHit = animalsHit + 1
+                  myHealth = math.max(0, myHealth - 20)
                   myScore = math.max(0, myScore - 15)
-                  FN.playSound(SND.crash)
-                  FN.vibrate(150)
-                  FN.speak("Hit an animal! 15 points penalty. Total animals hit " .. tostring(animalsHit))
+                  local msg = FN.cleanLabel(TX.current_user) .. " crashed into a " .. animalName .. "! Health " .. tostring(myHealth) .. " percent"
+                  FN.speak(msg)
+                  postCrashBroadcast(msg)
                 else
+                  myHealth = math.max(0, myHealth - 15)
                   myScore = math.max(0, myScore - 10)
-                  FN.playSound(SND.crash)
-                  FN.speak("Car collision! 10 points deducted.")
+                  local msg = FN.cleanLabel(TX.current_user) .. " car crashed! Health " .. tostring(myHealth) .. " percent"
+                  FN.speak(msg)
+                  postCrashBroadcast(msg)
                 end
+                FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. "/health.json", "PUT", myHealth, nil)
                 FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. "/animals_hit.json", "PUT", animalsHit, nil)
                 FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. "/score.json", "PUT", myScore, nil)
               end
@@ -2038,17 +2185,17 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
   local function beginRaceNow()
     if raceStarted then return end
     raceStarted = true
-    startRaceBtn.setVisibility(View.GONE)
-    playersHeader.setVisibility(View.GONE)
+    creatorCtrlRow.setVisibility(View.GONE)
     doorGatePanel.setVisibility(View.GONE)
     racePanel.setVisibility(View.VISIBLE)
 
+    -- Play Car Engine Start Sound for all players when race begins
     FN.playSound(SND.engine_start, false, 1.0, 1.0, function()
       if raceStarted and not raceEnded then
         FN.playSound(SND.running_loop, true)
       end
     end)
-    FN.speak("All doors closed! Race started. Reach " .. tostring(targetScore) .. " points and avoid animals.")
+    FN.speak("Car engine started! Race is on. Reach " .. tostring(targetScore) .. " points.")
 
     FN.registerSteering(
       function() if currentHazard ~= "none" then currentHazard = "none" FN.speak("Dodged left") end end,
@@ -2071,11 +2218,13 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
         if type(p) == "table" then
           local rawSc = tonumber(p.score) or 0
           local hits = tonumber(p.animals_hit) or 0
+          local hp = tonumber(p.health) or 0
           local netSc = rawSc - (hits * 5)
           table.insert(ranking, {
             name = tostring(p.name or "Player"),
             house = tostring(p.house or "House A"),
             score = netSc,
+            health = hp,
             hits = hits
           })
         end
@@ -2083,6 +2232,8 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
     end
 
     table.sort(ranking, function(a, b)
+      if a.health <= 0 and b.health > 0 then return false end
+      if b.health <= 0 and a.health > 0 then return true end
       if a.score ~= b.score then return a.score > b.score end
       return a.hits < b.hits
     end)
@@ -2091,29 +2242,32 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
     local r2 = ranking[2]
     local summaryLines = {}
     if r1 then
-      table.insert(summaryLines, "Rank 1 Winner: " .. FN.getDisplayName(r1.name) .. " " .. r1.house .. " Score " .. tostring(r1.score) .. " Animals Hit " .. tostring(r1.hits))
+      table.insert(summaryLines, "Rank 1 Winner: " .. FN.getDisplayName(r1.name) .. " " .. r1.house .. " Score " .. tostring(r1.score) .. " Health " .. tostring(r1.health) .. " percent Animals Hit " .. tostring(r1.hits))
     end
     if r2 then
-      table.insert(summaryLines, "Rank 2 Runner Up: " .. FN.getDisplayName(r2.name) .. " " .. r2.house .. " Score " .. tostring(r2.score) .. " Animals Hit " .. tostring(r2.hits))
+      table.insert(summaryLines, "Rank 2: " .. FN.getDisplayName(r2.name) .. " " .. r2.house .. " Score " .. tostring(r2.score) .. " Health " .. tostring(r2.health) .. " percent Animals Hit " .. tostring(r2.hits))
     end
 
     local iAmWinner = (r1 and FN.trim(r1.name):lower() == FN.trim(TX.current_user):lower())
+    TX.games_played = TX.games_played + 1
     if iAmWinner then
+      TX.games_won = TX.games_won + 1
       TX.user_coins = TX.user_coins + 200
-      FN.saveLocal()
       FN.playSound(SND.win)
     else
+      TX.games_lost = TX.games_lost + 1
       FN.playSound(SND.complete)
     end
+    FN.saveLocal()
 
     local resMsg = table.concat(summaryLines, "\n\n")
     FN.speak(resMsg)
 
     AlertDialog.Builder(activity)
-      .setTitle("Match Result Rank 1 & Rank 2")
+      .setTitle("Race Result Rank 1 & Rank 2")
       .setMessage(resMsg)
       .setCancelable(false)
-      .setPositiveButton("Done", DialogInterface.OnClickListener{
+      .setPositiveButton("OK", DialogInterface.OnClickListener{
         onClick = function()
           dlg.dismiss()
         end
@@ -2127,13 +2281,35 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
     FN.httpGet("taxi_mp_rooms/" .. roomId .. ".json", function(ok, res)
       if not roomOpen then return end
       if not ok or not res or res == "null" then
-        FN.speak("Room closed by host.")
+        FN.speak("Room closed or expired.")
         dlg.dismiss()
         return
       end
 
       local decOk, rdata = pcall(cjson.decode, res)
       if not decOk or type(rdata) ~= "table" then return end
+
+      -- Check if current user was kicked out by creator
+      local myKey = FN.encodeKey(TX.current_user)
+      if type(rdata.players) ~= "table" or rdata.players[myKey] == nil then
+        wasKickedOut = true
+        FN.speak("You were removed from the room.")
+        Toast.makeText(activity, "You were kicked out of the room.", Toast.LENGTH_SHORT).show()
+        dlg.dismiss()
+        return
+      end
+
+      -- Play Opponent's Horn Sound Live
+      if type(rdata.horn_event) == "table" then
+        local hTs = tostring(rdata.horn_event.ts or "")
+        local hBy = FN.trim(tostring(rdata.horn_event.by or "")):lower()
+        if hTs ~= "" and hTs ~= lastHornKey then
+          lastHornKey = hTs
+          if hBy ~= "" and hBy ~= FN.trim(TX.current_user):lower() then
+            FN.playSound(SND.horn)
+          end
+        end
+      end
 
       targetScore = tonumber(rdata.target_score) or 100
       local rName = FN.cleanLabel(rdata.room_name or "Multiplayer Room")
@@ -2142,60 +2318,104 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
 
       local st = tostring(rdata.status or "waiting")
       local allDoorsClosed = true
-      local totalPlayers = 0
+      local activeRacersCount = 0
 
-      playersBox.removeAllViews()
-      local scoreLines = {}
-      if type(rdata.players) == "table" then
-        totalPlayers = FN.tableSize(rdata.players)
-        subInfoTv.setText("Players: " .. tostring(totalPlayers) .. " Status: " .. st)
+      local houseACount = 0
+      local houseBCount = 0
+      local waitingCount = 0
 
-        for pKey, pObj in pairs(rdata.players) do
-          if type(pObj) == "table" then
-            local pName = tostring(pObj.name or "Player")
-            local pHouse = tostring(pObj.house or "House A")
-            local pDoor = tostring(pObj.door_step or "pending")
-            local pSc = tonumber(pObj.score) or 0
-            local pHits = tonumber(pObj.animals_hit) or 0
+      teamsBox.removeAllViews()
+      local liveHealthLines = {}
 
-            if pDoor ~= "closed" then
-              allDoorsClosed = false
+      for pKey, pObj in pairs(rdata.players) do
+        if type(pObj) == "table" then
+          local pName = tostring(pObj.name or "Player")
+          local pHouse = tostring(pObj.house or "Waiting")
+          local pDoor = tostring(pObj.door_step or "pending")
+          local pHp = tonumber(pObj.health) or 100
+          local pSc = tonumber(pObj.score) or 0
+          local pHits = tonumber(pObj.animals_hit) or 0
+
+          if pHouse == "House A" then
+            houseACount = houseACount + 1
+            activeRacersCount = activeRacersCount + 1
+            if pDoor ~= "closed" then allDoorsClosed = false end
+          elseif pHouse == "House B" then
+            houseBCount = houseBCount + 1
+            activeRacersCount = activeRacersCount + 1
+            if pDoor ~= "closed" then allDoorsClosed = false end
+          else
+            waitingCount = waitingCount + 1
+          end
+
+          table.insert(liveHealthLines, FN.cleanLabel(pName) .. " " .. pHouse .. " | Health: " .. tostring(pHp) .. "% | Score: " .. tostring(pSc) .. " | Hits: " .. tostring(pHits))
+
+          local doorInfo = (st == "door_check" and (pHouse == "House A" or pHouse == "House B")) and (" Door: " .. pDoor) or ""
+          local btnLabel = pHouse .. ": " .. FN.getDisplayName(pName) .. doorInfo
+          if pHouse == "Waiting" then
+            btnLabel = "Waiting List: " .. FN.getDisplayName(pName)
+          end
+
+          local pBtn = FN.makeButton(btnLabel, (pHouse == "Waiting") and 0xFFFFF8E1 or 0xFFFFFFFF, 0xFF111111)
+          teamsBox.addView(pBtn, LinearLayout.LayoutParams(-1, -2))
+
+          pBtn.setOnClickListener(function()
+            if not isCreator then
+              FN.speak("Only the room creator can manage teams or kick players.")
+              return
             end
-
-            table.insert(scoreLines, FN.cleanLabel(pName) .. " " .. pHouse .. ": " .. tostring(pSc) .. " pts Hits " .. tostring(pHits))
-
-            local doorLabel = (st == "door_check") and (" Door: " .. pDoor) or ""
-            local pBtn = FN.makeButton(FN.getDisplayName(pName) .. " Team: " .. pHouse .. doorLabel, 0xFFFFFFFF, 0xFF111111)
-            playersBox.addView(pBtn, LinearLayout.LayoutParams(-1, -2))
-
-            pBtn.setOnClickListener(function()
-              if not isCreator or st ~= "waiting" then
-                if not isCreator then
-                  FN.speak("Only the room creator can assign House A or House B.")
-                end
-                return
-              end
-              local houses = {"House A", "House B"}
-              AlertDialog.Builder(activity)
-                .setTitle("Assign Team for " .. FN.cleanLabel(pName))
-                .setItems(houses, DialogInterface.OnClickListener{
-                  onClick = function(_, w)
-                    local chosenHouse = houses[w + 1]
-                    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. "/house.json", "PUT", chosenHouse, function(hOk)
-                      if hOk then
-                        FN.speak(FN.cleanLabel(pName) .. " assigned to " .. chosenHouse)
+            if FN.trim(pName):lower() == FN.trim(TX.current_user):lower() then
+              FN.speak("You are the room creator in House A.")
+              return
+            end
+            local actionOpts = {
+              "Join House B",
+              "Move to Waiting List",
+              "Kick Out Costs 10 Coins"
+            }
+            AlertDialog.Builder(activity)
+              .setTitle("Manage " .. FN.cleanLabel(pName))
+              .setItems(actionOpts, DialogInterface.OnClickListener{
+                onClick = function(_, w)
+                  touchRoomActivity()
+                  if w == 0 then
+                    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. "/house.json", "PUT", "House B", function(hOk)
+                      if hOk then FN.speak(FN.cleanLabel(pName) .. " joined House B.") end
+                    end)
+                  elseif w == 1 then
+                    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. "/house.json", "PUT", "Waiting", function(hOk)
+                      if hOk then FN.speak(FN.cleanLabel(pName) .. " moved to waiting list.") end
+                    end)
+                  elseif w == 2 then
+                    if TX.user_coins < 10 then
+                      FN.speak("You need 10 coins to kick out a player.")
+                      Toast.makeText(activity, "Not enough coins 10 required!", Toast.LENGTH_SHORT).show()
+                      return
+                    end
+                    TX.user_coins = TX.user_coins - 10
+                    FN.saveLocal()
+                    FN.httpDelete("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. ".json", function(kOk)
+                      if kOk then
+                        local kTs = System.currentTimeMillis()
+                        FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(kTs) .. ".json", "PUT", {
+                          sender = "System",
+                          text = FN.cleanLabel(pName) .. " was kicked out by host",
+                          ts = kTs
+                        }, nil)
+                        FN.speak("Kicked out " .. FN.cleanLabel(pName) .. ". 10 coins deducted.")
                       end
                     end)
                   end
-                }).show()
-            end)
-          end
+                end
+              }).show()
+          end)
         end
       end
 
-      raceProgressTv.setText(table.concat(scoreLines, "\n"))
+      statusSummaryTv.setText("House A: " .. tostring(houseACount) .. " | House B: " .. tostring(houseBCount) .. " | Waiting List: " .. tostring(waitingCount))
+      raceHealthTv.setText(table.concat(liveHealthLines, "\n"))
 
-      -- Render Room Chat & Entry Announcements
+      -- Render Room Chat & Entry/Exit/Crash Announcements with Direct TTS
       if type(rdata.chat) == "table" then
         local cList = {}
         local cKeys = {}
@@ -2219,22 +2439,28 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
           local lastCm = cList[#cList]
           if lastCm and FN.trim(tostring(lastCm.sender)):lower() ~= FN.trim(TX.current_user):lower() then
             FN.playSound(SND.msg_received)
-            FN.speak(FN.cleanLabel(lastCm.text))
+            local speakLine = (lastCm.sender == "System") and FN.cleanLabel(lastCm.text) or (FN.cleanLabel(lastCm.sender) .. " says " .. FN.cleanLabel(lastCm.text))
+            FN.speak(speakLine)
           end
           chatScroll.post(Runnable{ run = function() chatScroll.fullScroll(ScrollView.FOCUS_DOWN) end })
         end
       end
 
+      -- Keep waiting room alive while creator is present
+      if st == "waiting" and isCreator then
+        touchRoomActivity()
+      end
+
       -- Door Open & Close Gate Phase
       if st == "door_check" then
-        startRaceBtn.setVisibility(View.GONE)
+        creatorCtrlRow.setVisibility(View.GONE)
         doorGatePanel.setVisibility(View.VISIBLE)
         if not doorGateAnnounced then
           doorGateAnnounced = true
           FN.playSound(SND.notification)
-          FN.speak("Game started! Tap Open Door, then tap Close Door.")
+          FN.speak("First open door, then close door.")
         end
-        if totalPlayers > 0 and allDoorsClosed then
+        if activeRacersCount >= 2 and allDoorsClosed then
           if isCreator then
             FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/status.json", "PUT", "playing", nil)
           end
@@ -2256,7 +2482,7 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
 end
 
 -- ========================================================
--- OFFLINE DRIVING MODE (START ENGINE SOUND + REAL-TIME SPEED)
+-- OFFLINE TAXI GAME MODE (UNCHANGED)
 -- ========================================================
 
 function FN.startOfflineDriverMode()
@@ -2290,7 +2516,7 @@ function FN.startOfflineDriverMode()
   scroll.addView(box)
   TX.main_container.addView(scroll, LinearLayout.LayoutParams(-1, -1))
 
-  local titleTv = FN.makeText("Offline Taxi Driver", 22, 0xFF0D47A1)
+  local titleTv = FN.makeText("Offline Taxi Game", 22, 0xFF0D47A1)
   box.addView(titleTv)
 
   local statusTv = FN.makeText("Passenger " .. passName .. " is waiting for pickup", 15, 0xFF1B5E20)
@@ -2407,6 +2633,8 @@ function FN.startOfflineDriverMode()
     FN.playSound(SND.scream)
     TX.user_coins = math.max(0, TX.user_coins - 10)
     TX.car_broken = true
+    TX.games_played = TX.games_played + 1
+    TX.games_lost = TX.games_lost + 1
     FN.saveLocal()
     FN.speak("Crash! 10 coins deducted and your car is broken.")
     Handler(Looper.getMainLooper()).postDelayed(Runnable{ run = FN.showMainMenu }, 3000)
@@ -2418,7 +2646,7 @@ function FN.startOfflineDriverMode()
       stopOfflineSession()
       FN.playSound(SND.win)
       TX.user_coins = TX.user_coins + 150
-      TX.total_score = TX.total_score + 100
+      TX.games_won = TX.games_won + 1
       TX.games_played = TX.games_played + 1
       FN.saveLocal()
       FN.speak("Destination reached! You earned 150 coins.")
@@ -2540,6 +2768,30 @@ function FN.startOfflineDriverMode()
   end)
 
   FN.speak("New passenger request from " .. passName .. ". Tap Accept Passenger Request.")
+end
+
+-- ========================================================
+-- DRIVER PROFILE & STATS DIALOG (WALLET + GAMES WON/LOST)
+-- ========================================================
+
+function FN.showDriverStatsAndWalletDialog()
+  local box = FN.makeLayout(true, 16)
+
+  box.addView(FN.makeText("Driver: " .. FN.getDisplayName(TX.current_user), 18, 0xFF0D47A1))
+  box.addView(FN.makeText("Bio: " .. TX.user_bio, 14, 0xFF424242))
+  box.addView(FN.makeText("Wallet Balance: " .. tostring(TX.user_coins) .. " Coins", 16, 0xFF2E7D32))
+  box.addView(FN.makeText("Total Games Played: " .. tostring(TX.games_played), 15))
+  box.addView(FN.makeText("Games Won: " .. tostring(TX.games_won), 15, 0xFF1B5E20))
+  box.addView(FN.makeText("Games Lost: " .. tostring(TX.games_lost), 15, 0xFFC62828))
+  box.addView(FN.makeText("Taxi Status: " .. (TX.car_broken and "Broken Needs Repair" or "Good Condition"), 14))
+
+  AlertDialog.Builder(activity)
+    .setTitle("Driver Stats & Wallet")
+    .setView(box)
+    .setPositiveButton("Close", nil)
+    .show()
+
+  FN.speak("Driver " .. FN.cleanLabel(TX.current_user) .. ". Wallet " .. tostring(TX.user_coins) .. " coins. Games won " .. tostring(TX.games_won) .. ". Games lost " .. tostring(TX.games_lost))
 end
 
 -- ========================================================
@@ -2684,7 +2936,7 @@ function FN.showSettingsDialog()
   local vibBtn = FN.makeButton("Vibration: " .. (TX.vibration_on and "ON" or "OFF"), 0xFFEEEEEE, 0xFF111111)
   local bioBtn = FN.makeButton("Edit Driver Bio: " .. TX.user_bio, 0xFFEEEEEE, 0xFF111111)
   local repairBtn = FN.makeButton(TX.car_broken and "Repair Broken Taxi 20 Coins" or "Taxi Condition Good", 0xFF00838F, 0xFFFFFFFF)
-  local aboutBtn = FN.makeButton("About Taxi Game Pro", 0xFF37474F, 0xFFFFFFFF)
+  local aboutBtn = FN.makeButton("About Taxi Game", 0xFF37474F, 0xFFFFFFFF)
   local logoutBtn = FN.makeButton("Log Out", 0xFFD32F2F, 0xFFFFFFFF)
 
   root.addView(checkUpdateBtn)
@@ -2768,13 +3020,13 @@ function FN.showSettingsDialog()
   aboutBtn.setOnClickListener(function()
     TX.CURRENT_VERSION = FN.getCurrentAppVersion()
     AlertDialog.Builder(activity)
-      .setTitle("About Taxi Game Pro")
+      .setTitle("About Taxi Game")
       .setMessage(
-        "Taxi Game Pro\n"
+        "Taxi Game\n"
         .. "Version: " .. TX.CURRENT_VERSION .. "\n"
         .. "Developed by Ibrahim Ansari\n"
         .. "Blind Tech Power Hub\n\n"
-        .. "Features real-time Online Multiplayer rooms with custom target points, individual taxi door open and close gate, House A and House B teams, BTP Voice Room with hold and lock voice messages, and Offline Driving with real-time speed."
+        .. "Features real-time Online Multiplayer car racing with House A and House B teams, waiting list management, live health and horn sync, BTP Voice Room with hold and lock voice messages, and Offline Taxi Mode."
       )
       .setPositiveButton("OK", nil)
       .show()
@@ -2789,7 +3041,7 @@ function FN.showSettingsDialog()
 end
 
 -- ========================================================
--- MAIN DASHBOARD INTERFACE & LOGIN SCREEN
+-- MAIN DASHBOARD INTERFACE (TITLE: TAXI GAME, DRIVER STATS BUTTON)
 -- ========================================================
 
 function FN.showMainMenu()
@@ -2802,18 +3054,21 @@ function FN.showMainMenu()
   scroll.addView(root)
   TX.main_container.addView(scroll, LinearLayout.LayoutParams(-1, -1))
 
+  -- Top Header Card (Title: Taxi Game, Developer, Clickable Driver Name for Stats & Wallet)
   local headerCard = FN.makeLayout(true, 14)
   headerCard.setBackgroundColor(0xFF0D47A1)
 
-  local titleTv = FN.makeText("Taxi Game Pro", 22, 0xFFFFFFFF)
+  local titleTv = FN.makeText("Taxi Game", 24, 0xFFFFFFFF)
   titleTv.setFocusable(true)
   headerCard.addView(titleTv)
 
-  local userTv = FN.makeText("Driver: " .. FN.getDisplayName(TX.current_user), 15, 0xFFFFF176)
-  headerCard.addView(userTv)
+  local devTv = FN.makeText("Developed by Ibrahim Ansari", 13, 0xFFE3F2FD)
+  headerCard.addView(devTv)
 
-  local walletTv = FN.makeText("Wallet: " .. tostring(TX.user_coins) .. " Coins | Matches: " .. tostring(TX.games_played), 13, 0xFFE3F2FD)
-  headerCard.addView(walletTv)
+  local driverProfileBtn = FN.makeButton(FN.getDisplayName(TX.current_user) .. " Tap for Stats & Wallet", 0xFF1565C0, 0xFFFFF176)
+  driverProfileBtn.setOnClickListener(FN.showDriverStatsAndWalletDialog)
+  headerCard.addView(driverProfileBtn, LinearLayout.LayoutParams(-1, -2))
+
   root.addView(headerCard, LinearLayout.LayoutParams(-1, -2))
 
   TX.notif_btn = FN.makeButton("Notifications", 0xFF1565C0, 0xFFFFFFFF)
@@ -2849,7 +3104,7 @@ function FN.showLoginScreen()
   TX.main_container.removeAllViews()
   local box = FN.makeLayout(true, 20)
 
-  local title = FN.makeText("Taxi Game Pro", 26, 0xFF0D47A1)
+  local title = FN.makeText("Taxi Game", 26, 0xFF0D47A1)
   box.addView(title)
   box.addView(FN.makeText("Developed by Ibrahim Ansari", 14, 0xFF555555))
 
