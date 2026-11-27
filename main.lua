@@ -49,6 +49,7 @@ local TX = {
   updateDismissedThisSession = false,
   binaryUpdateCounter = 0,
   isForeground = true,
+  welcomeSoundPlayed = false,
   current_user = tostring(prefs.getString("username", "")),
   user_bio = tostring(prefs.getString("bio", "Taxi Driver")),
   user_coins = prefs.getInt("coins", 150),
@@ -67,9 +68,11 @@ local TX = {
   steering_state = "center",
   active_players = {},
   verified_map = {},
+  star_map = {},
   blocked_map = {},
   main_container = nil,
   notif_btn = nil,
+  btp_room_btn = nil,
   active_voice_mp = nil,
   active_voice_btn = nil,
   active_voice_sb = nil,
@@ -80,6 +83,7 @@ local TX = {
 }
 
 local SND = {
+  welcome = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/welcome_to_app.mp3",
   notification = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/mixkit-bell-notification-933.wav",
   running_loop = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/vmw_142709290.mp3",
   walking = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/running.mp3",
@@ -106,8 +110,11 @@ local SND = {
   scream = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/adq_crash_scream.mp3",
   city_ambient = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/adq_city_ambient.wav",
   win = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/win2.mp3",
+  pre_send = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/kv7.m4a",
   msg_send = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/msg send.mp3",
-  msg_received = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/msg receved.mp3",
+  msg_received = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/receive.mp3",
+  room_alert = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/oB2.ogg",
+  room_join = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/room_join.mp3",
   goat = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/goat.mp3",
   duck = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/duck.mp3",
   dog = "/storage/emulated/0/解说/Tools/Taxi game/Taxi game/dog sound.mp3",
@@ -254,7 +261,7 @@ function FN.saveLocal()
 end
 
 -- ========================================================
--- TTS (WITH ENGINE SELECTOR), SOUND ENGINE & VIBRATION
+-- TTS (WITH ENGINE SELECTOR), SOUND ENGINE & PRE-SEND CUE
 -- ========================================================
 
 function FN.speak(text)
@@ -379,6 +386,14 @@ function FN.playSound(path, loop, leftVol, rightVol, onDoneCb)
     if not loop and onDoneCb then onDoneCb() end
   end
   return mp
+end
+
+-- Plays kv7.m4a first, then executes send action and plays msg send.mp3
+function FN.playPreSendThenSend(onReadyToSendCb)
+  FN.playSound(SND.pre_send, false, 1.0, 1.0, function()
+    FN.playSound(SND.msg_send)
+    if onReadyToSendCb then onReadyToSendCb() end
+  end)
 end
 
 function FN.stopAllSounds()
@@ -677,7 +692,7 @@ function FN.checkUpdate(manualCheck)
 end
 
 -- ========================================================
--- ROLES & VERIFICATION (ONLY VERIFIED USERS SEE ADMIN PANEL)
+-- ROLES, STAR & VERIFICATION (STAR ALWAYS SHOWN WITH NAME)
 -- ========================================================
 
 function FN.isDeveloper(name)
@@ -687,9 +702,10 @@ end
 
 function FN.isVerified(name)
   if FN.isDeveloper(name) then return true end
-  local low = FN.trim(tostring(name or "")):lower()
+  local raw = FN.trim(tostring(name or ""))
+  local low = raw:lower()
   if low == "" then return false end
-  if prefs.getBoolean("verified_" .. name, false) then return true end
+  if prefs.getBoolean("verified_" .. raw, false) then return true end
   for k, v in pairs(TX.verified_map) do
     local dec = FN.trim(FN.decodeKey(tostring(k))):lower()
     if dec == low and (v == true or v == "true") then
@@ -699,13 +715,28 @@ function FN.isVerified(name)
   return false
 end
 
+function FN.hasStarBadge(name)
+  local raw = FN.trim(tostring(name or ""))
+  local low = raw:lower()
+  if low == "" then return false end
+  if prefs.getBoolean("star_" .. raw, false) then return true end
+  for k, v in pairs(TX.star_map) do
+    local dec = FN.trim(FN.decodeKey(tostring(k))):lower()
+    if dec == low and (v == true or v == "true") then
+      return true
+    end
+  end
+  return false
+end
+
 function FN.getDisplayName(name)
-  local clean = FN.cleanLabel(name)
+  local raw = FN.trim(tostring(name or ""))
+  local clean = FN.cleanLabel(raw)
   if clean == "" then return "Driver" end
-  if prefs.getBoolean("star_" .. clean, false) then
+  if FN.hasStarBadge(raw) then
     clean = clean .. " Star"
   end
-  if FN.isVerified(name) then
+  if FN.isVerified(raw) then
     clean = clean .. " Verified"
   end
   return clean
@@ -1037,7 +1068,36 @@ function FN.buildWhatsAppVoiceBubble(parentLayout, msgId, b64Data, durSec)
 end
 
 -- ========================================================
--- NOTIFICATIONS SYSTEM (FIXED PARSING FOR ALL FORMATS)
+-- REACTIONS HELPER (WITH TTS ANNOUNCEMENT ON PREVIOUS MESSAGE)
+-- ========================================================
+
+function FN.renderReactionsBar(parentBubble, reactionsTbl)
+  if type(reactionsTbl) ~= "table" or FN.tableSize(reactionsTbl) == 0 then return end
+  local summary = {}
+  local details = {}
+  for rUserKey, rName in pairs(reactionsTbl) do
+    local uName = FN.getDisplayName(FN.decodeKey(tostring(rUserKey)))
+    table.insert(summary, tostring(rName))
+    table.insert(details, uName .. ": " .. tostring(rName))
+  end
+  local rxTv = FN.makeText("Reactions: " .. table.concat(summary, ", "), 12, 0xFF1565C0)
+  rxTv.setPadding(0, 4, 0, 2)
+  rxTv.setFocusable(true)
+  rxTv.setClickable(true)
+  rxTv.setContentDescription("Reactions: " .. table.concat(details, ", "))
+  parentBubble.addView(rxTv)
+
+  rxTv.setOnClickListener(function()
+    AlertDialog.Builder(activity)
+      .setTitle("Reactions")
+      .setMessage(table.concat(details, "\n"))
+      .setPositiveButton("Close", nil)
+      .show()
+  end)
+end
+
+-- ========================================================
+-- NOTIFICATIONS & BTP ROOM UNREAD / MENTION BADGE SYNC
 -- ========================================================
 
 function FN.parseNotificationsList(rawJson)
@@ -1070,6 +1130,67 @@ function FN.parseNotificationsList(rawJson)
   return list
 end
 
+function FN.syncBtpRoomUnreadBadge()
+  if not TX.isForeground or not FN.isNetworkAvailable() or not TX.btp_room_btn then return end
+  FN.httpGet('btp_room/messages.json?orderBy="$key"&limitToLast=35', function(ok, res)
+    if not ok or not TX.btp_room_btn then return end
+    local lastSeenId = tostring(prefs.getString("last_seen_btp_msg_id", ""))
+    local unreadCnt = 0
+    local mentionCnt = 0
+    local myLow = FN.trim(TX.current_user):lower()
+
+    if res and res ~= "null" then
+      local decOk, mTbl = pcall(cjson.decode, res)
+      if decOk and type(mTbl) == "table" then
+        local ordered = {}
+        for k, v in pairs(mTbl) do
+          if type(v) == "table" then
+            v.id = tostring(k)
+            table.insert(ordered, v)
+          end
+        end
+        table.sort(ordered, function(a, b) return a.id < b.id end)
+
+        if lastSeenId == "" and #ordered > 0 then
+          -- First time baseline so old history doesn't flood
+          editor.putString("last_seen_btp_msg_id", ordered[#ordered].id).apply()
+        else
+          for _, m in ipairs(ordered) do
+            if m.id > lastSeenId then
+              local sLow = FN.trim(tostring(m.sender or "")):lower()
+              if sLow ~= myLow then
+                unreadCnt = unreadCnt + 1
+                local isMention = false
+                if type(m.reply_to) == "table" and FN.trim(tostring(m.reply_to.sender or "")):lower() == myLow then
+                  isMention = true
+                end
+                local cLow = tostring(m.content or ""):lower()
+                if myLow ~= "" and cLow:find("@" .. myLow, 1, true) then
+                  isMention = true
+                end
+                if isMention then
+                  mentionCnt = mentionCnt + 1
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    local btnText = "BTP Voice Room"
+    if unreadCnt == 1 then
+      btnText = "BTP Voice Room 1 new message"
+    elseif unreadCnt > 1 then
+      btnText = "BTP Voice Room " .. tostring(unreadCnt) .. " new messages"
+    end
+    if mentionCnt > 0 then
+      btnText = btnText .. " Mention Notification " .. tostring(mentionCnt)
+    end
+    FN.setButtonLabel(TX.btp_room_btn, btnText)
+  end)
+end
+
 function FN.syncRolesAndNotifications()
   if not TX.isForeground or not FN.isNetworkAvailable() then return end
 
@@ -1077,6 +1198,13 @@ function FN.syncRolesAndNotifications()
     if okV and resV and resV ~= "null" then
       local ok, data = pcall(cjson.decode, resV)
       if ok and type(data) == "table" then TX.verified_map = data end
+    end
+  end)
+
+  FN.httpGet("star_users.json", function(okS, resS)
+    if okS and resS and resS ~= "null" then
+      local ok, data = pcall(cjson.decode, resS)
+      if ok and type(data) == "table" then TX.star_map = data end
     end
   end)
 
@@ -1090,6 +1218,8 @@ function FN.syncRolesAndNotifications()
       FN.setButtonLabel(TX.notif_btn, "Notifications")
     end
   end)
+
+  FN.syncBtpRoomUnreadBadge()
 end
 
 function FN.showNotificationsDialog()
@@ -1132,7 +1262,7 @@ function FN.showNotificationsDialog()
 end
 
 -- ========================================================
--- BTP VOICE ROOM (SEPARATE DIALOG, REAL-TIME, HOLD/LOCK VOICE, 5-DAY AUTO-DELETE)
+-- BTP VOICE ROOM (SEPARATE DIALOG, RECEIVE.MP3, KV7.M4A PRE-SEND, REACTIONS & ROOM_JOIN.MP3)
 -- ========================================================
 
 function FN.cleanupOldBtpMessages(msgsTbl)
@@ -1150,6 +1280,9 @@ function FN.cleanupOldBtpMessages(msgsTbl)
 end
 
 function FN.openBtpVoiceRoomDialog()
+  -- Play room_join.mp3 when entering BTP Voice Room
+  FN.playSound(SND.room_join)
+
   local root = FN.makeLayout(true, 12)
 
   local topRow = FN.makeLayout(false, 6)
@@ -1223,6 +1356,8 @@ function FN.openBtpVoiceRoomDialog()
   local roomActive = true
   local lastHash = ""
   local isFirstLoad = true
+  local knownOnlineUsers = {}
+  local knownReactions = {}
   local pollHandler = Handler(Looper.getMainLooper())
   local pollRunnable = nil
 
@@ -1301,9 +1436,11 @@ function FN.openBtpVoiceRoomDialog()
       replyBar.setVisibility(View.GONE)
     end
 
-    FN.playSound(SND.msg_send)
-    FN.httpPutOrPost("btp_room/messages/" .. msgId .. ".json", "PUT", payload, function(ok)
-      if ok then FN.speak("Voice message sent.") end
+    -- Play kv7.m4a first, then msg send.mp3, then send voice message
+    FN.playPreSendThenSend(function()
+      FN.httpPutOrPost("btp_room/messages/" .. msgId .. ".json", "PUT", payload, function(ok)
+        if ok then FN.speak("Voice message sent.") end
+      end)
     end)
   end
 
@@ -1449,6 +1586,7 @@ function FN.openBtpVoiceRoomDialog()
       pollRunnable = nil
     end
     FN.httpDelete("btp_room/online/" .. FN.encodeKey(TX.current_user) .. ".json", nil)
+    FN.syncBtpRoomUnreadBadge()
   end
 
   dialog.setOnDismissListener(DialogInterface.OnDismissListener{ onDismiss = closeBtpRoom })
@@ -1470,8 +1608,10 @@ function FN.openBtpVoiceRoomDialog()
       replyBar.setVisibility(View.GONE)
     end
     msgInput.setText("")
-    FN.playSound(SND.msg_send)
-    FN.httpPutOrPost("btp_room/messages/" .. tostring(nowMs) .. ".json", "PUT", payload, nil)
+    -- Play kv7.m4a first, then msg send.mp3, then send text message
+    FN.playPreSendThenSend(function()
+      FN.httpPutOrPost("btp_room/messages/" .. tostring(nowMs) .. ".json", "PUT", payload, nil)
+    end)
   end)
 
   local function pollBtpRoom()
@@ -1485,12 +1625,23 @@ function FN.openBtpVoiceRoomDialog()
         if decOk and type(oTbl) == "table" then
           local activeCnt = 0
           local nowMs = System.currentTimeMillis()
+          local someoneNewJoined = false
           for uk, ts in pairs(oTbl) do
             if (nowMs - (tonumber(ts) or 0)) < 60000 then
               activeCnt = activeCnt + 1
+              if not knownOnlineUsers[uk] then
+                knownOnlineUsers[uk] = true
+                if not isFirstLoad and uk ~= FN.encodeKey(TX.current_user) then
+                  someoneNewJoined = true
+                end
+              end
             else
+              knownOnlineUsers[uk] = nil
               FN.httpDelete("btp_room/online/" .. tostring(uk) .. ".json", nil)
             end
+          end
+          if someoneNewJoined then
+            FN.playSound(SND.room_join)
           end
           onlineCnt = math.max(1, activeCnt)
         end
@@ -1508,28 +1659,47 @@ function FN.openBtpVoiceRoomDialog()
         if decOk and type(mTbl) == "table" then
           FN.cleanupOldBtpMessages(mTbl)
           local list = {}
-          local keys = {}
+          local hashParts = {}
           for k, v in pairs(mTbl) do
             if type(v) == "table" then
-              v.id = k
+              v.id = tostring(k)
               table.insert(list, v)
-              table.insert(keys, tostring(k))
+              local rCnt = (type(v.reactions) == "table") and FN.tableSize(v.reactions) or 0
+              table.insert(hashParts, v.id .. ":" .. tostring(rCnt))
+
+              if type(v.reactions) == "table" then
+                for rk, rv in pairs(v.reactions) do
+                  local rxKey = v.id .. "_" .. tostring(rk) .. "_" .. tostring(rv)
+                  if not knownReactions[rxKey] then
+                    knownReactions[rxKey] = true
+                    if not isFirstLoad and FN.trim(tostring(v.sender or "")):lower() == FN.trim(TX.current_user):lower() and FN.trim(FN.decodeKey(tostring(rk))):lower() ~= FN.trim(TX.current_user):lower() then
+                      FN.speak(tostring(rv) .. " reaction on previous message")
+                    end
+                  end
+                end
+              end
             end
           end
-          table.sort(keys)
-          local curHash = table.concat(keys, ",")
+          table.sort(hashParts)
+          local curHash = table.concat(hashParts, ",")
           if curHash ~= lastHash and TX.active_voice_mp == nil then
             lastHash = curHash
-            table.sort(list, function(a, b) return tostring(a.id) < tostring(b.id) end)
+            table.sort(list, function(a, b) return a.id < b.id end)
             chatList.removeAllViews()
 
             local latestMsg = list[#list]
+            if latestMsg then
+              editor.putString("last_seen_btp_msg_id", latestMsg.id).apply()
+            end
+
             if not isFirstLoad and latestMsg and FN.trim(tostring(latestMsg.sender)):lower() ~= FN.trim(TX.current_user):lower() then
+              -- Play receive.mp3 when a new message arrives
               FN.playSound(SND.msg_received)
+              local senderWithBadge = FN.getDisplayName(latestMsg.sender)
               if latestMsg.type == "voice" then
-                FN.speak("Voice message from " .. FN.cleanLabel(latestMsg.sender))
+                FN.speak("Voice message from " .. senderWithBadge)
               else
-                FN.speak(FN.cleanLabel(latestMsg.sender) .. " says " .. FN.cleanLabel(latestMsg.content))
+                FN.speak(senderWithBadge .. " says " .. FN.cleanLabel(latestMsg.content))
               end
             end
             isFirstLoad = false
@@ -1544,11 +1714,13 @@ function FN.openBtpVoiceRoomDialog()
               if type(m.reply_to) == "table" then
                 local qBox = FN.makeLayout(true, 6)
                 qBox.setBackgroundColor(0xFFE0E0E0)
-                qBox.addView(FN.makeText("Replying to " .. FN.cleanLabel(m.reply_to.sender) .. ": " .. FN.cleanLabel(m.reply_to.text), 11))
+                local repDispName = FN.getDisplayName(m.reply_to.sender)
+                qBox.addView(FN.makeText("Replying to " .. repDispName .. ": " .. FN.cleanLabel(m.reply_to.text), 11))
                 bubble.addView(qBox, LinearLayout.LayoutParams(-1, -2))
               end
 
-              local senderLbl = isMe and "You" or FN.getDisplayName(m.sender)
+              local senderLbl = isMe and ("You " .. (FN.hasStarBadge(TX.current_user) and "Star" or "")) or FN.getDisplayName(m.sender)
+              senderLbl = FN.cleanLabel(senderLbl)
               if m.type == "voice" then
                 bubble.addView(FN.makeText(senderLbl .. " Voice Message", 14, 0xFF0D47A1))
                 FN.buildWhatsAppVoiceBubble(bubble, m.id, m.content, m.duration)
@@ -1556,11 +1728,13 @@ function FN.openBtpVoiceRoomDialog()
                 bubble.addView(FN.makeText(senderLbl .. ": " .. FN.cleanLabel(m.content), 15))
               end
 
+              FN.renderReactionsBar(bubble, m.reactions)
+
               bubble.addView(FN.makeText(tostring(m.time or ""), 11, 0xFF666666))
               chatList.addView(bubble, LinearLayout.LayoutParams(-1, -2))
 
               bubble.setOnClickListener(function()
-                local opts = {"Reply", "Delete for Me"}
+                local opts = {"Reply", "Add Reaction", "Delete for Me"}
                 if isMe or FN.isVerified(TX.current_user) then
                   table.insert(opts, "Delete for Everyone")
                 end
@@ -1570,14 +1744,31 @@ function FN.openBtpVoiceRoomDialog()
                     onClick = function(_, w)
                       local ch = opts[w + 1]
                       if ch == "Reply" then
+                        local targetDisp = FN.getDisplayName(m.sender)
                         replyTarget = { sender = m.sender, text = (m.type == "voice" and "Voice Message" or m.content) }
-                        replyTv.setText("Replying to " .. FN.cleanLabel(m.sender))
+                        replyTv.setText("Replying to " .. targetDisp)
                         replyBar.setVisibility(View.VISIBLE)
                         msgInput.requestFocus()
+                        FN.speak("Replying to " .. targetDisp)
+                      elseif ch == "Add Reaction" then
+                        local rxChoices = {"Thumbs Up", "Red Heart", "Fire", "Clap", "Laugh", "Wow"}
+                        AlertDialog.Builder(activity)
+                          .setTitle("Choose Reaction")
+                          .setItems(rxChoices, DialogInterface.OnClickListener{
+                            onClick = function(_, rIdx)
+                              local chosenRx = rxChoices[rIdx + 1]
+                              FN.httpPutOrPost("btp_room/messages/" .. m.id .. "/reactions/" .. FN.encodeKey(TX.current_user) .. ".json", "PUT", chosenRx, function(rOk)
+                                if rOk then
+                                  FN.speak(chosenRx .. " reaction on previous message")
+                                  lastHash = ""
+                                end
+                              end)
+                            end
+                          }).show()
                       elseif ch == "Delete for Me" then
                         bubble.setVisibility(View.GONE)
                       elseif ch == "Delete for Everyone" then
-                        FN.httpDelete("btp_room/messages/" .. tostring(m.id) .. ".json", nil)
+                        FN.httpDelete("btp_room/messages/" .. m.id .. ".json", nil)
                         lastHash = ""
                       end
                     end
@@ -1600,7 +1791,7 @@ function FN.openBtpVoiceRoomDialog()
 end
 
 -- ========================================================
--- ONLINE MULTIPLAYER (AVAILABLE ROOMS WITH TIME & COUNT, 20s AUTO-EXPIRE, HOUSE A/B, KICK 10 COINS)
+-- ONLINE MULTIPLAYER (AVAILABLE ROOMS WITH TIME & COUNT, 20s AUTO-EXPIRE)
 -- ========================================================
 
 function FN.showOnlineMultiplayerDialog()
@@ -1745,7 +1936,6 @@ function FN.showOnlineMultiplayerDialog()
             if type(r) == "table" then
               local lastAct = tonumber(r.last_activity_ms or r.created_ms) or 0
               local st = tostring(r.status or "waiting")
-              -- Auto expire after 20 seconds of inactivity in waiting state
               if st == "waiting" and lastAct > 0 and (nowMs - lastAct) > 20000 then
                 FN.httpDelete("taxi_mp_rooms/" .. tostring(rid) .. ".json", nil)
               elseif st == "waiting" then
@@ -1797,9 +1987,11 @@ function FN.showOnlineMultiplayerDialog()
             FN.httpPutOrPost("taxi_mp_rooms/" .. rm.id .. "/last_activity_ms.json", "PUT", nowEnterMs, nil)
             FN.httpPutOrPost("taxi_mp_rooms/" .. rm.id .. "/players/" .. FN.encodeKey(TX.current_user) .. ".json", "PUT", pData, function(jOk)
               if jOk then
+                FN.playSound(SND.room_join)
                 local joinEvent = {
                   sender = "System",
-                  text = FN.cleanLabel(TX.current_user) .. " entered this room",
+                  type = "join",
+                  text = FN.getDisplayName(TX.current_user) .. " entered this room",
                   ts = nowEnterMs
                 }
                 FN.httpPutOrPost("taxi_mp_rooms/" .. rm.id .. "/chat/" .. tostring(nowEnterMs) .. ".json", "PUT", joinEvent, nil)
@@ -1826,20 +2018,22 @@ function FN.showOnlineMultiplayerDialog()
 end
 
 -- ========================================================
--- MULTIPLAYER ROOM LOBBY (HOUSE A/B, WAITING LIST, KICK 10 COINS, DOOR GATE & RACING)
+-- MULTIPLAYER ROOM LOBBY (HOUSE A -> HOUSE B -> WAITING LIST, ALERT OB2.OGG, REACTIONS)
 -- ========================================================
 
 function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
   local root = FN.makeLayout(true, 12)
 
-  local roomTitleTv = FN.makeText("Multiplayer Room", 19, 0xFF0D47A1)
-  root.addView(roomTitleTv)
+  -- Top Row: Room Title + Send Alert (oB2.ogg) Button
+  local topBar = FN.makeLayout(false, 4)
+  local roomTitleTv = FN.makeText("Multiplayer Room", 18, 0xFF0D47A1)
+  topBar.addView(roomTitleTv, LinearLayout.LayoutParams(0, -2, 1))
 
-  local statusSummaryTv = FN.makeText("House A: 1 | House B: 0 | Waiting List: 0", 14, 0xFF1B5E20)
-  statusSummaryTv.setPadding(0, 4, 0, 8)
-  root.addView(statusSummaryTv)
+  local sendAlertBtn = FN.makeButton("Send Alert", 0xFFE65100, 0xFFFFFFFF)
+  topBar.addView(sendAlertBtn, LinearLayout.LayoutParams(-2, -2))
+  root.addView(topBar)
 
-  -- House A, House B & Waiting List Container
+  -- Ordered House A -> House B -> Waiting List Container (for clean screen-reader swiping)
   local teamsBox = FN.makeLayout(true, 6)
   teamsBox.setBackgroundColor(0xFFF5F5F5)
   root.addView(teamsBox, LinearLayout.LayoutParams(-1, -2))
@@ -1890,6 +2084,22 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
   racePanel.addView(raceBtnRow)
   root.addView(racePanel)
 
+  -- Reply Banner in Room Chat
+  local mpReplyBar = FN.makeLayout(false, 6)
+  mpReplyBar.setBackgroundColor(0xFFE0E0E0)
+  mpReplyBar.setVisibility(View.GONE)
+  local mpReplyTv = FN.makeText("", 12)
+  local mpCancelReplyBtn = FN.makeButton("Cancel")
+  mpReplyBar.addView(mpReplyTv, LinearLayout.LayoutParams(0, -2, 1))
+  mpReplyBar.addView(mpCancelReplyBtn, LinearLayout.LayoutParams(-2, -2))
+  root.addView(mpReplyBar)
+
+  local mpReplyTarget = nil
+  mpCancelReplyBtn.setOnClickListener(function()
+    mpReplyTarget = nil
+    mpReplyBar.setVisibility(View.GONE)
+  end)
+
   -- Room Chat & Live Events Feed
   local chatScroll = ScrollView(activity)
   local chatBox = FN.makeLayout(true, 6)
@@ -1919,6 +2129,9 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
   local raceEnded = false
   local lastChatKey = ""
   local lastHornKey = ""
+  local lastAlertKey = ""
+  local isFirstRoomPoll = true
+  local knownMpReactions = {}
   local myScore = 0
   local myHealth = 100
   local animalsHit = 0
@@ -1952,10 +2165,10 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
       FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/last_activity_ms.json", "PUT", leftTs, nil)
       FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(leftTs) .. ".json", "PUT", {
         sender = "System",
-        text = FN.cleanLabel(TX.current_user) .. " left this room",
+        type = "leave",
+        text = FN.getDisplayName(TX.current_user) .. " left this room",
         ts = leftTs
       }, nil)
-      -- Creator can leave and come back later (room stays active for 20s inactivity window); guests get removed
       if not isCreator then
         FN.httpDelete("taxi_mp_rooms/" .. roomId .. "/players/" .. FN.encodeKey(TX.current_user) .. ".json", nil)
       end
@@ -1963,6 +2176,20 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
   end
 
   dlg.setOnDismissListener(DialogInterface.OnDismissListener{ onDismiss = cleanupMpRoom })
+
+  -- Alert Button inside Room (Plays oB2.ogg once for sender & all players in room)
+  sendAlertBtn.setOnClickListener(function()
+    local aTs = tostring(System.currentTimeMillis())
+    lastAlertKey = aTs
+    touchRoomActivity()
+    FN.playSound(SND.room_alert)
+    FN.vibrate(120)
+    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/alert_event.json", "PUT", {
+      by = TX.current_user,
+      ts = aTs
+    }, nil)
+    FN.speak("Alert sent to room.")
+  end)
 
   deleteRoomBtn.setOnClickListener(function()
     if not isCreator then return end
@@ -1977,15 +2204,23 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
     roomMsgInp.setText("")
     local ts = System.currentTimeMillis()
     touchRoomActivity()
-    FN.playSound(SND.msg_send)
-    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(ts) .. ".json", "PUT", {
+    local payload = {
       sender = TX.current_user,
+      type = "text",
       text = txt,
       ts = ts
-    }, nil)
+    }
+    if mpReplyTarget then
+      payload.reply_to = mpReplyTarget
+      mpReplyTarget = nil
+      mpReplyBar.setVisibility(View.GONE)
+    end
+    -- Play kv7.m4a first, then msg send.mp3, then post message
+    FN.playPreSendThenSend(function()
+      FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(ts) .. ".json", "PUT", payload, nil)
+    end)
   end)
 
-  -- Start Game Button (Creator Only, Kicks Out Extra Waiting List Players)
   startRaceBtn.setOnClickListener(function()
     if not isCreator then return end
     AlertDialog.Builder(activity)
@@ -1994,6 +2229,7 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
       .setPositiveButton("Start Game", DialogInterface.OnClickListener{
         onClick = function()
           FN.httpGet("taxi_mp_rooms/" .. roomId .. "/players.json", function(okP, resP)
+            local houseACount = 0
             local houseBCount = 0
             if okP and resP and resP ~= "null" then
               local decOk, pTbl = pcall(cjson.decode, resP)
@@ -2001,19 +2237,20 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
                 for pKey, pObj in pairs(pTbl) do
                   if type(pObj) == "table" then
                     local h = tostring(pObj.house or "Waiting")
-                    if h == "House B" then
+                    if h == "House A" then
+                      houseACount = houseACount + 1
+                    elseif h == "House B" then
                       houseBCount = houseBCount + 1
-                    elseif h ~= "House A" then
-                      -- Kick out all unassigned waiting list users
+                    else
                       FN.httpDelete("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. ".json", nil)
                     end
                   end
                 end
               end
             end
-            if houseBCount == 0 then
-              FN.speak("Please assign at least one player to House B from the waiting list before starting.")
-              Toast.makeText(activity, "Assign a player to House B first!", Toast.LENGTH_SHORT).show()
+            if houseACount == 0 or houseBCount == 0 then
+              FN.speak("Both House A and House B need at least one player before starting.")
+              Toast.makeText(activity, "Assign players to House A and House B first!", Toast.LENGTH_SHORT).show()
               return
             end
             touchRoomActivity()
@@ -2091,6 +2328,7 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
     local ts = System.currentTimeMillis()
     FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(ts) .. ".json", "PUT", {
       sender = "System",
+      type = "crash",
       text = reasonText,
       ts = ts
     }, nil)
@@ -2157,13 +2395,13 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
                   animalsHit = animalsHit + 1
                   myHealth = math.max(0, myHealth - 20)
                   myScore = math.max(0, myScore - 15)
-                  local msg = FN.cleanLabel(TX.current_user) .. " crashed into a " .. animalName .. "! Health " .. tostring(myHealth) .. " percent"
+                  local msg = FN.getDisplayName(TX.current_user) .. " crashed into a " .. animalName .. "! Health " .. tostring(myHealth) .. " percent"
                   FN.speak(msg)
                   postCrashBroadcast(msg)
                 else
                   myHealth = math.max(0, myHealth - 15)
                   myScore = math.max(0, myScore - 10)
-                  local msg = FN.cleanLabel(TX.current_user) .. " car crashed! Health " .. tostring(myHealth) .. " percent"
+                  local msg = FN.getDisplayName(TX.current_user) .. " car crashed! Health " .. tostring(myHealth) .. " percent"
                   FN.speak(msg)
                   postCrashBroadcast(msg)
                 end
@@ -2189,7 +2427,6 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
     doorGatePanel.setVisibility(View.GONE)
     racePanel.setVisibility(View.VISIBLE)
 
-    -- Play Car Engine Start Sound for all players when race begins
     FN.playSound(SND.engine_start, false, 1.0, 1.0, function()
       if raceStarted and not raceEnded then
         FN.playSound(SND.running_loop, true)
@@ -2275,6 +2512,64 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
       .show()
   end
 
+  local function openPlayerManageMenu(pKey, pObj, roomStatus)
+    local pName = tostring(pObj.name or "Player")
+    if not isCreator then
+      FN.speak("Only the room creator can manage House A, House B, or kick players.")
+      return
+    end
+    local actionOpts = {
+      "Move to House A",
+      "Join House B",
+      "Move to Waiting List"
+    }
+    if FN.trim(pName):lower() ~= FN.trim(TX.current_user):lower() then
+      table.insert(actionOpts, "Kick Out Costs 10 Coins")
+    end
+
+    AlertDialog.Builder(activity)
+      .setTitle("Manage " .. FN.getDisplayName(pName))
+      .setItems(actionOpts, DialogInterface.OnClickListener{
+        onClick = function(_, w)
+          local chosenAct = actionOpts[w + 1]
+          touchRoomActivity()
+          if chosenAct == "Move to House A" then
+            FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. "/house.json", "PUT", "House A", function(hOk)
+              if hOk then FN.speak(FN.getDisplayName(pName) .. " moved to House A.") end
+            end)
+          elseif chosenAct == "Join House B" then
+            FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. "/house.json", "PUT", "House B", function(hOk)
+              if hOk then FN.speak(FN.getDisplayName(pName) .. " joined House B.") end
+            end)
+          elseif chosenAct == "Move to Waiting List" then
+            FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. "/house.json", "PUT", "Waiting", function(hOk)
+              if hOk then FN.speak(FN.getDisplayName(pName) .. " moved to waiting list.") end
+            end)
+          elseif chosenAct == "Kick Out Costs 10 Coins" then
+            if TX.user_coins < 10 then
+              FN.speak("You need 10 coins to kick out a player.")
+              Toast.makeText(activity, "Not enough coins 10 required!", Toast.LENGTH_SHORT).show()
+              return
+            end
+            TX.user_coins = TX.user_coins - 10
+            FN.saveLocal()
+            FN.httpDelete("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. ".json", function(kOk)
+              if kOk then
+                local kTs = System.currentTimeMillis()
+                FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(kTs) .. ".json", "PUT", {
+                  sender = "System",
+                  type = "kick",
+                  text = FN.getDisplayName(pName) .. " was kicked out by host",
+                  ts = kTs
+                }, nil)
+                FN.speak("Kicked out " .. FN.getDisplayName(pName) .. ". 10 coins deducted.")
+              end
+            end)
+          end
+        end
+      }).show()
+  end
+
   local function pollRoomState()
     if not roomOpen or not TX.isForeground then return end
 
@@ -2289,7 +2584,6 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
       local decOk, rdata = pcall(cjson.decode, res)
       if not decOk or type(rdata) ~= "table" then return end
 
-      -- Check if current user was kicked out by creator
       local myKey = FN.encodeKey(TX.current_user)
       if type(rdata.players) ~= "table" or rdata.players[myKey] == nil then
         wasKickedOut = true
@@ -2297,6 +2591,20 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
         Toast.makeText(activity, "You were kicked out of the room.", Toast.LENGTH_SHORT).show()
         dlg.dismiss()
         return
+      end
+
+      -- Play Alert Sound (oB2.ogg) once when someone triggers Send Alert
+      if type(rdata.alert_event) == "table" then
+        local aTs = tostring(rdata.alert_event.ts or "")
+        local aBy = tostring(rdata.alert_event.by or "")
+        if aTs ~= "" and aTs ~= lastAlertKey then
+          lastAlertKey = aTs
+          if not isFirstRoomPoll and FN.trim(aBy):lower() ~= FN.trim(TX.current_user):lower() then
+            FN.playSound(SND.room_alert)
+            FN.vibrate(120)
+            FN.speak("Alert from " .. FN.getDisplayName(aBy))
+          end
+        end
       end
 
       -- Play Opponent's Horn Sound Live
@@ -2313,18 +2621,16 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
 
       targetScore = tonumber(rdata.target_score) or 100
       local rName = FN.cleanLabel(rdata.room_name or "Multiplayer Room")
-      roomTitleTv.setText(rName .. " Target: " .. tostring(targetScore) .. " Points")
+      roomTitleTv.setText(rName .. " Target: " .. tostring(targetScore))
       dlg.setTitle(rName)
 
       local st = tostring(rdata.status or "waiting")
       local allDoorsClosed = true
       local activeRacersCount = 0
 
-      local houseACount = 0
-      local houseBCount = 0
-      local waitingCount = 0
-
-      teamsBox.removeAllViews()
+      local houseAList = {}
+      local houseBList = {}
+      local waitingList = {}
       local liveHealthLines = {}
 
       for pKey, pObj in pairs(rdata.players) do
@@ -2336,122 +2642,165 @@ function FN.openMultiplayerWaitingAndGameDialog(roomId, isCreator)
           local pSc = tonumber(pObj.score) or 0
           local pHits = tonumber(pObj.animals_hit) or 0
 
+          local entry = { key = pKey, obj = pObj }
           if pHouse == "House A" then
-            houseACount = houseACount + 1
+            table.insert(houseAList, entry)
             activeRacersCount = activeRacersCount + 1
             if pDoor ~= "closed" then allDoorsClosed = false end
           elseif pHouse == "House B" then
-            houseBCount = houseBCount + 1
+            table.insert(houseBList, entry)
             activeRacersCount = activeRacersCount + 1
             if pDoor ~= "closed" then allDoorsClosed = false end
           else
-            waitingCount = waitingCount + 1
+            table.insert(waitingList, entry)
           end
 
-          table.insert(liveHealthLines, FN.cleanLabel(pName) .. " " .. pHouse .. " | Health: " .. tostring(pHp) .. "% | Score: " .. tostring(pSc) .. " | Hits: " .. tostring(pHits))
-
-          local doorInfo = (st == "door_check" and (pHouse == "House A" or pHouse == "House B")) and (" Door: " .. pDoor) or ""
-          local btnLabel = pHouse .. ": " .. FN.getDisplayName(pName) .. doorInfo
-          if pHouse == "Waiting" then
-            btnLabel = "Waiting List: " .. FN.getDisplayName(pName)
-          end
-
-          local pBtn = FN.makeButton(btnLabel, (pHouse == "Waiting") and 0xFFFFF8E1 or 0xFFFFFFFF, 0xFF111111)
-          teamsBox.addView(pBtn, LinearLayout.LayoutParams(-1, -2))
-
-          pBtn.setOnClickListener(function()
-            if not isCreator then
-              FN.speak("Only the room creator can manage teams or kick players.")
-              return
-            end
-            if FN.trim(pName):lower() == FN.trim(TX.current_user):lower() then
-              FN.speak("You are the room creator in House A.")
-              return
-            end
-            local actionOpts = {
-              "Join House B",
-              "Move to Waiting List",
-              "Kick Out Costs 10 Coins"
-            }
-            AlertDialog.Builder(activity)
-              .setTitle("Manage " .. FN.cleanLabel(pName))
-              .setItems(actionOpts, DialogInterface.OnClickListener{
-                onClick = function(_, w)
-                  touchRoomActivity()
-                  if w == 0 then
-                    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. "/house.json", "PUT", "House B", function(hOk)
-                      if hOk then FN.speak(FN.cleanLabel(pName) .. " joined House B.") end
-                    end)
-                  elseif w == 1 then
-                    FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. "/house.json", "PUT", "Waiting", function(hOk)
-                      if hOk then FN.speak(FN.cleanLabel(pName) .. " moved to waiting list.") end
-                    end)
-                  elseif w == 2 then
-                    if TX.user_coins < 10 then
-                      FN.speak("You need 10 coins to kick out a player.")
-                      Toast.makeText(activity, "Not enough coins 10 required!", Toast.LENGTH_SHORT).show()
-                      return
-                    end
-                    TX.user_coins = TX.user_coins - 10
-                    FN.saveLocal()
-                    FN.httpDelete("taxi_mp_rooms/" .. roomId .. "/players/" .. tostring(pKey) .. ".json", function(kOk)
-                      if kOk then
-                        local kTs = System.currentTimeMillis()
-                        FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. tostring(kTs) .. ".json", "PUT", {
-                          sender = "System",
-                          text = FN.cleanLabel(pName) .. " was kicked out by host",
-                          ts = kTs
-                        }, nil)
-                        FN.speak("Kicked out " .. FN.cleanLabel(pName) .. ". 10 coins deducted.")
-                      end
-                    end)
-                  end
-                end
-              }).show()
-          end)
+          table.insert(liveHealthLines, FN.getDisplayName(pName) .. " " .. pHouse .. " | Health: " .. tostring(pHp) .. "% | Score: " .. tostring(pSc) .. " | Hits: " .. tostring(pHits))
         end
       end
 
-      statusSummaryTv.setText("House A: " .. tostring(houseACount) .. " | House B: " .. tostring(houseBCount) .. " | Waiting List: " .. tostring(waitingCount))
+      -- Build Structured Screen-Reader Flow: Status House A -> House B -> Waiting List
+      teamsBox.removeAllViews()
+
+      -- 1. House A Section
+      local houseAHdr = FN.makeText("Status: House A " .. tostring(#houseAList), 15, 0xFF0D47A1)
+      houseAHdr.setFocusable(true)
+      teamsBox.addView(houseAHdr)
+      for _, item in ipairs(houseAList) do
+        local pName = tostring(item.obj.name or "Player")
+        local dInfo = (st == "door_check") and (" Door " .. tostring(item.obj.door_step or "pending")) or ""
+        local btnA = FN.makeButton("House A: " .. FN.getDisplayName(pName) .. dInfo, 0xFFE3F2FD, 0xFF0D47A1)
+        btnA.setOnClickListener(function() openPlayerManageMenu(item.key, item.obj, st) end)
+        teamsBox.addView(btnA, LinearLayout.LayoutParams(-1, -2))
+      end
+
+      -- 2. House B Section
+      local houseBHdr = FN.makeText("House B " .. tostring(#houseBList), 15, 0xFF1B5E20)
+      houseBHdr.setFocusable(true)
+      teamsBox.addView(houseBHdr)
+      for _, item in ipairs(houseBList) do
+        local pName = tostring(item.obj.name or "Player")
+        local dInfo = (st == "door_check") and (" Door " .. tostring(item.obj.door_step or "pending")) or ""
+        local btnB = FN.makeButton("House B: " .. FN.getDisplayName(pName) .. dInfo, 0xFFE8F5E9, 0xFF1B5E20)
+        btnB.setOnClickListener(function() openPlayerManageMenu(item.key, item.obj, st) end)
+        teamsBox.addView(btnB, LinearLayout.LayoutParams(-1, -2))
+      end
+
+      -- 3. Waiting List Section
+      local waitHdr = FN.makeText("Waiting List " .. tostring(#waitingList), 15, 0xFFE65100)
+      waitHdr.setFocusable(true)
+      teamsBox.addView(waitHdr)
+      for _, item in ipairs(waitingList) do
+        local pName = tostring(item.obj.name or "Player")
+        local btnW = FN.makeButton(FN.getDisplayName(pName) .. " Tap to Join House B or Kick", 0xFFFFF8E1, 0xFF111111)
+        btnW.setOnClickListener(function() openPlayerManageMenu(item.key, item.obj, st) end)
+        teamsBox.addView(btnW, LinearLayout.LayoutParams(-1, -2))
+      end
+
       raceHealthTv.setText(table.concat(liveHealthLines, "\n"))
 
-      -- Render Room Chat & Entry/Exit/Crash Announcements with Direct TTS
+      -- Render Room Chat, Reactions & Entry/Exit Announcements
       if type(rdata.chat) == "table" then
         local cList = {}
-        local cKeys = {}
+        local cHashParts = {}
         for ck, cv in pairs(rdata.chat) do
           if type(cv) == "table" then
-            cv.id = ck
+            cv.id = tostring(ck)
             table.insert(cList, cv)
-            table.insert(cKeys, tostring(ck))
+            local rCnt = (type(cv.reactions) == "table") and FN.tableSize(cv.reactions) or 0
+            table.insert(cHashParts, cv.id .. ":" .. tostring(rCnt))
+
+            if type(cv.reactions) == "table" then
+              for rk, rv in pairs(cv.reactions) do
+                local rxKey = cv.id .. "_" .. tostring(rk) .. "_" .. tostring(rv)
+                if not knownMpReactions[rxKey] then
+                  knownMpReactions[rxKey] = true
+                  if not isFirstRoomPoll and FN.trim(tostring(cv.sender or "")):lower() == FN.trim(TX.current_user):lower() and FN.trim(FN.decodeKey(tostring(rk))):lower() ~= FN.trim(TX.current_user):lower() then
+                    FN.speak(tostring(rv) .. " reaction on previous message")
+                  end
+                end
+              end
+            end
           end
         end
-        table.sort(cKeys)
-        local cHash = table.concat(cKeys, ",")
+        table.sort(cHashParts)
+        local cHash = table.concat(cHashParts, ",")
         if cHash ~= lastChatKey then
           lastChatKey = cHash
-          table.sort(cList, function(a, b) return tostring(a.id) < tostring(b.id) end)
+          table.sort(cList, function(a, b) return a.id < b.id end)
           chatBox.removeAllViews()
           for _, cm in ipairs(cList) do
-            local line = (cm.sender == "System") and FN.cleanLabel(cm.text) or (FN.cleanLabel(cm.sender) .. ": " .. FN.cleanLabel(cm.text))
-            chatBox.addView(FN.makeText(line, 13))
+            local bubble = FN.makeLayout(true, 6)
+            bubble.setBackgroundColor(cm.sender == "System" and 0xFFEEEEEE or 0xFFFFFFFF)
+            bubble.setFocusable(true)
+            bubble.setClickable(true)
+
+            if type(cm.reply_to) == "table" then
+              local repDisp = FN.getDisplayName(cm.reply_to.sender)
+              bubble.addView(FN.makeText("Replying to " .. repDisp .. ": " .. FN.cleanLabel(cm.reply_to.text), 11, 0xFF555555))
+            end
+
+            local line = (cm.sender == "System") and FN.cleanLabel(cm.text) or (FN.getDisplayName(cm.sender) .. ": " .. FN.cleanLabel(cm.text))
+            bubble.addView(FN.makeText(line, 13))
+            FN.renderReactionsBar(bubble, cm.reactions)
+            chatBox.addView(bubble, LinearLayout.LayoutParams(-1, -2))
+
+            if cm.sender ~= "System" then
+              bubble.setOnClickListener(function()
+                local opts = {"Reply", "Add Reaction"}
+                AlertDialog.Builder(activity)
+                  .setTitle("Message Options")
+                  .setItems(opts, DialogInterface.OnClickListener{
+                    onClick = function(_, w)
+                      if w == 0 then
+                        local tDisp = FN.getDisplayName(cm.sender)
+                        mpReplyTarget = { sender = cm.sender, text = cm.text }
+                        mpReplyTv.setText("Replying to " .. tDisp)
+                        mpReplyBar.setVisibility(View.VISIBLE)
+                        roomMsgInp.requestFocus()
+                        FN.speak("Replying to " .. tDisp)
+                      else
+                        local rxChoices = {"Thumbs Up", "Red Heart", "Fire", "Clap", "Laugh", "Wow"}
+                        AlertDialog.Builder(activity)
+                          .setTitle("Choose Reaction")
+                          .setItems(rxChoices, DialogInterface.OnClickListener{
+                            onClick = function(_, rIdx)
+                              local chosenRx = rxChoices[rIdx + 1]
+                              FN.httpPutOrPost("taxi_mp_rooms/" .. roomId .. "/chat/" .. cm.id .. "/reactions/" .. FN.encodeKey(TX.current_user) .. ".json", "PUT", chosenRx, function(rOk)
+                                if rOk then
+                                  FN.speak(chosenRx .. " reaction on previous message")
+                                  lastChatKey = ""
+                                end
+                              end)
+                            end
+                          }).show()
+                      end
+                    end
+                  }).show()
+              end)
+            end
           end
+
           local lastCm = cList[#cList]
-          if lastCm and FN.trim(tostring(lastCm.sender)):lower() ~= FN.trim(TX.current_user):lower() then
-            FN.playSound(SND.msg_received)
-            local speakLine = (lastCm.sender == "System") and FN.cleanLabel(lastCm.text) or (FN.cleanLabel(lastCm.sender) .. " says " .. FN.cleanLabel(lastCm.text))
+          if not isFirstRoomPoll and lastCm and FN.trim(tostring(lastCm.sender)):lower() ~= FN.trim(TX.current_user):lower() then
+            if tostring(lastCm.type or "") == "join" then
+              FN.playSound(SND.room_join)
+            else
+              FN.playSound(SND.msg_received)
+            end
+            local speakLine = (lastCm.sender == "System") and FN.cleanLabel(lastCm.text) or (FN.getDisplayName(lastCm.sender) .. " says " .. FN.cleanLabel(lastCm.text))
             FN.speak(speakLine)
           end
           chatScroll.post(Runnable{ run = function() chatScroll.fullScroll(ScrollView.FOCUS_DOWN) end })
         end
       end
 
-      -- Keep waiting room alive while creator is present
+      isFirstRoomPoll = false
+
       if st == "waiting" and isCreator then
         touchRoomActivity()
       end
 
-      -- Door Open & Close Gate Phase
       if st == "door_check" then
         creatorCtrlRow.setVisibility(View.GONE)
         doorGatePanel.setVisibility(View.VISIBLE)
@@ -2791,7 +3140,7 @@ function FN.showDriverStatsAndWalletDialog()
     .setPositiveButton("Close", nil)
     .show()
 
-  FN.speak("Driver " .. FN.cleanLabel(TX.current_user) .. ". Wallet " .. tostring(TX.user_coins) .. " coins. Games won " .. tostring(TX.games_won) .. ". Games lost " .. tostring(TX.games_lost))
+  FN.speak("Driver " .. FN.getDisplayName(TX.current_user) .. ". Wallet " .. tostring(TX.user_coins) .. " coins. Games won " .. tostring(TX.games_won) .. ". Games lost " .. tostring(TX.games_lost))
 end
 
 -- ========================================================
@@ -2864,9 +3213,10 @@ function FN.showAdminPanelDialog()
           onClick = function(_, idx)
             local target = uList[idx + 1]
             local isVer = FN.isVerified(target)
+            local hasStar = FN.hasStarBadge(target)
             local actions = {
               isVer and "Remove Verified Badge" or "Give Verified Badge",
-              "Give Star Badge",
+              hasStar and "Remove Star Badge" or "Give Star Badge",
               "Block Player"
             }
             AlertDialog.Builder(activity)
@@ -2888,8 +3238,19 @@ function FN.showAdminPanelDialog()
                       end)
                     end
                   elseif aIdx == 1 then
-                    editor.putBoolean("star_" .. target, true).apply()
-                    FN.speak("Star badge given to " .. target)
+                    if hasStar then
+                      FN.httpDelete("star_users/" .. FN.encodeKey(target) .. ".json", function()
+                        editor.putBoolean("star_" .. target, false).apply()
+                        TX.star_map[FN.encodeKey(target)] = nil
+                        FN.speak("Removed star badge from " .. target)
+                      end)
+                    else
+                      FN.httpPutOrPost("star_users/" .. FN.encodeKey(target) .. ".json", "PUT", true, function()
+                        editor.putBoolean("star_" .. target, true).apply()
+                        TX.star_map[FN.encodeKey(target)] = true
+                        FN.speak("Star badge given to " .. target)
+                      end)
+                    end
                   elseif aIdx == 2 then
                     FN.httpPutOrPost("blocked/" .. FN.encodeKey(target) .. ".json", "PUT", true, function()
                       FN.speak(target .. " has been blocked.")
@@ -3054,7 +3415,6 @@ function FN.showMainMenu()
   scroll.addView(root)
   TX.main_container.addView(scroll, LinearLayout.LayoutParams(-1, -1))
 
-  -- Top Header Card (Title: Taxi Game, Developer, Clickable Driver Name for Stats & Wallet)
   local headerCard = FN.makeLayout(true, 14)
   headerCard.setBackgroundColor(0xFF0D47A1)
 
@@ -3079,9 +3439,9 @@ function FN.showMainMenu()
   onlineMpBtn.setOnClickListener(FN.showOnlineMultiplayerDialog)
   root.addView(onlineMpBtn, LinearLayout.LayoutParams(-1, -2))
 
-  local btpRoomBtn = FN.makeButton("BTP Voice Room", 0xFF00695C, 0xFFFFFFFF)
-  btpRoomBtn.setOnClickListener(FN.openBtpVoiceRoomDialog)
-  root.addView(btpRoomBtn, LinearLayout.LayoutParams(-1, -2))
+  TX.btp_room_btn = FN.makeButton("BTP Voice Room", 0xFF00695C, 0xFFFFFFFF)
+  TX.btp_room_btn.setOnClickListener(FN.openBtpVoiceRoomDialog)
+  root.addView(TX.btp_room_btn, LinearLayout.LayoutParams(-1, -2))
 
   local offlineBtn = FN.makeButton("Play Offline", 0xFFE65100, 0xFFFFFFFF)
   offlineBtn.setOnClickListener(FN.startOfflineDriverMode)
@@ -3175,6 +3535,12 @@ TX.main_container = FrameLayout(activity)
 TX.main_container.setBackgroundColor(0xFFF5F5F5)
 activity.setContentView(TX.main_container)
 
+-- Play welcome_to_app.mp3 once whenever the app is opened
+if not TX.welcomeSoundPlayed then
+  TX.welcomeSoundPlayed = true
+  FN.playSound(SND.welcome)
+end
+
 FN.initTtsEngine(TX.selected_tts_engine, nil)
 
 if TX.current_user == "" then
@@ -3185,7 +3551,13 @@ else
       local decOk, data = pcall(cjson.decode, res)
       if decOk and type(data) == "table" then TX.verified_map = data end
     end
-    FN.showMainMenu()
+    FN.httpGet("star_users.json", function(okS, resS)
+      if okS and resS and resS ~= "null" then
+        local decOkS, dataS = pcall(cjson.decode, resS)
+        if decOkS and type(dataS) == "table" then TX.star_map = dataS end
+      end
+      FN.showMainMenu()
+    end)
   end)
 end
 
